@@ -9,7 +9,7 @@ use Docuccino\Inference\PhpStan\Runtime\V2_2\RuntimeAdapter as V2_2Adapter;
 
 /**
  * Selects the {@see RuntimeAdapter} for the installed PHPStan minor — the seam where a new per-minor adapter
- * slots in. Today there's one, targeting 2.2.x/2.3.x.
+ * slots in. Today there's one, targeting 2.2.x to 2.4.x.
  *
  * Overridable so the seam is usable as one: `Analysis\PhpStanEngineFactory` takes this as a dependency, and
  * the fixture harness substitutes a subclass that wraps the adapter to count its passes — which is how "one
@@ -27,7 +27,7 @@ class RuntimeAdapterFactory
      *
      * @var list<array{int, int}>
      */
-    private const SUPPORTED = [[2, 2], [2, 3]];
+    private const SUPPORTED = [[2, 2], [2, 3], [2, 4]];
 
     public function create(RuntimeConfig $config): RuntimeAdapter
     {
@@ -40,7 +40,7 @@ class RuntimeAdapterFactory
         throw UnsupportedPhpStanVersionException::forVersion($version, self::supportedRange());
     }
 
-    /** The allowlist as the composer constraint it mirrors — `~2.2.0 || ~2.3.0`. */
+    /** The allowlist as the composer constraint it mirrors — `~2.2.0 || ~2.3.0 || ~2.4.0`. */
     public static function supportedRange(): string
     {
         return implode(' || ', array_map(

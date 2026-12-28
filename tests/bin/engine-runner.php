@@ -281,7 +281,8 @@ $qbHarvest = static function () use ($engine, $ref): array {
 
 $result = match ($mode) {
     'analyze', 'analyze-with-config' => $engine->analyzeAction($ref)->toArray(),
-    // Which copy of phpdoc-parser each loaded class came from — the phar's or the application's.
+    // Which copy of phpdoc-parser each loaded class came from — the phar's or the application's. PHP names an
+    // anonymous class after its parent, so PHPStan's own extending a parser class are left out.
     'analyze-core-first' => [...$engine->analyzeAction($ref)->toArray(), 'phpDocParserCopies' => (static function (array $copies): array {
         $copies = array_values(array_unique($copies));
         sort($copies);
@@ -291,7 +292,7 @@ $result = match ($mode) {
         static fn (string $class): string => str_starts_with((string) (new ReflectionClass($class))->getFileName(), 'phar://') ? 'phar' : 'vendor',
         array_values(array_filter(
             [...get_declared_classes(), ...get_declared_interfaces(), ...get_declared_traits()],
-            static fn (string $class): bool => str_starts_with($class, 'PHPStan\\PhpDocParser\\'),
+            static fn (string $class): bool => str_starts_with($class, 'PHPStan\\PhpDocParser\\') && ! str_contains($class, '@anonymous'),
         )),
     ))],
     // One engine, the same ActionRef twice — what every version document in an export run does. The

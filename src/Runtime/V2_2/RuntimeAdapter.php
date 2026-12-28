@@ -35,14 +35,14 @@ use SplFileInfo;
 use Throwable;
 
 /**
- * PHPStan 2.2.x / 2.3.x adapter. Everything not covered by PHPStan's BC promise lives here — container
+ * PHPStan 2.2.x to 2.4.x adapter. Everything not covered by PHPStan's BC promise lives here — container
  * bootstrap, manual `bootstrapFiles`, dual parser priming, `FileHelper` normalisation, cwd management — so
  * a new minor needs one new adapter and nothing else. See docs/design/inference-embedding.md §2.
  *
- * The `V2_2` namespace is the minor this adapter was written against, not the range it serves: 2.3 needed
- * nothing new, so it lives here too. Adding 2.4 is one of two changes — if the internal surface above
+ * The `V2_2` namespace is the minor this adapter was written against, not the range it serves: 2.3 and
+ * 2.4 needed nothing new, so they live here too. Adding 2.5 is one of two changes — if the internal surface above
  * still holds, widen `RuntimeAdapterFactory::SUPPORTED` (and the composer constraint) and leave this class
- * alone; if it moved, add a `V2_4\RuntimeAdapter` and point the factory's new entry at it. Renaming this
+ * alone; if it moved, add a `V2_5\RuntimeAdapter` and point the factory's new entry at it. Renaming this
  * namespace per minor buys nothing and costs every import.
  *
  * @internal

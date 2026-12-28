@@ -182,7 +182,9 @@ it('reads an arrow function at its line as the arrow, its one expression the ret
     $arrow = (new NodeFinder)->findFirstInstanceOf((new ParserFactory)->createForHostVersion()->parse($source) ?? [], Node\Expr\ArrowFunction::class);
     assert($arrow instanceof Node\Expr\ArrowFunction);
     $scope = $this->createStub(Scope::class);
-    $adapter = new ScriptedRuntimeAdapter([$file => [[new InArrowFunctionNode(new ClosureType, $arrow), $scope]]]);
+    // PHPStan 2.4 takes a third argument, whether the arrow is a generator, which earlier minors have no use for.
+    $node = (new ReflectionClass(InArrowFunctionNode::class))->newInstance(new ClosureType, $arrow, false);
+    $adapter = new ScriptedRuntimeAdapter([$file => [[$node, $scope]]]);
     $analyzer = fileAnalyzerOn($adapter);
     // The return is typed in the scope the walk paired with the arrow's inside, stabilised as every scope is.
     $inside = $adapter->stableScope($scope);

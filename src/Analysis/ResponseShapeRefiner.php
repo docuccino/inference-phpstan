@@ -680,8 +680,12 @@ final class ResponseShapeRefiner
 
         $returns = $this->fileAnalyzer->callee($factory)?->getReturnStatements() ?? [];
         $new = HeldArguments::soleConstruction(array_map(static fn (ReturnStatement $return): ?Node\Expr => $return->getReturnNode()->expr, $returns));
-        $factoryScope = $new === null ? null : $this->fileAnalyzer->stableScope($returns[0]->getScope());
-        if ($new === null || $factoryScope === null || ! $new->class instanceof Node\Name || $factoryScope->resolveName($new->class) !== $fqcn) {
+        if ($new === null || ! $new->class instanceof Node\Name) {
+            return null;
+        }
+
+        $factoryScope = $this->fileAnalyzer->stableScope($returns[0]->getScope());
+        if ($factoryScope->resolveName($new->class) !== $fqcn) {
             return null;
         }
 

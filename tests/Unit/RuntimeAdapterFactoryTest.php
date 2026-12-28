@@ -26,13 +26,13 @@ function runtimeConfig(): RuntimeConfig
     );
 }
 
-it('selects the 2.2/2.3 adapter for the PHPStan the suite is running against', function (): void {
+it('selects the 2.2 to 2.4 adapter for the PHPStan the suite is running against', function (): void {
     // Not a tautology: the whole point of the gate is that the INSTALLED version decides. The
-    // composer constraint is `~2.2.0 || ~2.3.0`, so whichever of those CI resolved must be accepted
+    // composer constraint is `~2.2.0 || ~2.3.0 || ~2.4.0`, so whichever of those CI resolved must be accepted
     // — a gate that rejected its own dependency would fail here rather than at analysis time.
     $version = InstalledVersions::getPrettyVersion('phpstan/phpstan') ?? '';
 
-    expect($version)->toMatch('/^v?2\.[23]\./');
+    expect($version)->toMatch('/^v?2\.[2-4]\./');
 
     expect((new RuntimeAdapterFactory)->create(runtimeConfig()))->toBeInstanceOf(V2_2Adapter::class);
 });

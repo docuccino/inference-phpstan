@@ -711,8 +711,8 @@ final class SubclassStatus
      */
     private function constantDefault(?ReflectionMethod $method, int $index): ?int
     {
-        $file = $method?->getFileName();
-        if ($method === null || $file === false || $file === null || ! $this->appFilter->isProjectFile($file)) {
+        $file = $method === null ? false : $method->getFileName();
+        if ($method === null || $file === false || ! $this->appFilter->isProjectFile($file)) {
             return null;
         }
 
