@@ -22,7 +22,7 @@ use Docuccino\Inference\PhpStan\Tests\Support\Fixtures\NativeTypeProbeBase;
  * The reflection-only type table behind `classMetadata()`'s property types — the one place a Data class's or
  * model's declared types become DTypes without a docblock in sight. It is a lookup table, so every entry is
  * driven, plus the shapes that degrade honestly (`array` with no value type, `iterable`, `object`, `mixed`,
- * `self`/`static`/`parent`, no declared type at all) and an unknown class name.
+ * `static`, no declared type at all) and an unknown class name.
  *
  * Driven through REAL `ReflectionType` objects off {@see NativeTypeProbe}, never hand-built doubles: the
  * mapper's whole job is reading what PHP reflection actually hands back, and a double would let a wrong
@@ -68,20 +68,21 @@ it('degrades honestly for a type that names no shape', function (string $member,
     'iterable' => ['iterable', 'iterable'],
     'object' => ['object', 'object'],
     'mixed' => ['mixed', 'mixed'],
-    // Of the relative class names, only `static` survives reflection unresolved — see below.
+    // Of the relative class names, only `static` names no class — see below.
     'static' => ['static()', 'static'],
     'no declared type at all' => ['untyped', 'no declared type'],
 ]);
 
-it('maps a relative class name however reflection reports it', function (): void {
-    // PHP 8.5 resolves `self` and `parent` to the real FQCN before reflection reports them; 8.3 and 8.4 hand
-    // them over verbatim, which is when the mapper's own `self`/`parent` labels fire. Both are correct — the
-    // mapper maps what reflection said — so this pins each version rather than asserting one is the truth.
-    // `static` reaches the mapper verbatim on every version, because it isn't knowable until the call.
-    $resolved = PHP_VERSION_ID >= 80500;
+it('maps a relative class name to the class it was written in, on every PHP version', function (): void {
+    // PHP 8.5 hands over `self` and `parent` resolved and 8.3 and 8.4 as written. One application owes one document
+    // whichever it is built on, so all of them answer alike.
+    $class = new ReflectionClass(NativeTypeProbe::class);
+    $mapper = new NativeTypeMapper;
 
-    expect(probeType('self'))->toEqual($resolved ? new ClassT(NativeTypeProbe::class) : new UnknownT('self'))
-        ->and(probeType('parent()'))->toEqual($resolved ? new ClassT(NativeTypeProbeBase::class) : new UnknownT('parent'));
+    expect($mapper->map($class->getProperty('self')->getType(), $class))->toEqual(new ClassT(NativeTypeProbe::class))
+        ->and($mapper->map($class->getMethod('parent')->getReturnType(), $class))->toEqual(new ClassT(NativeTypeProbeBase::class))
+        // `static` isn't knowable until the call.
+        ->and($mapper->map($class->getMethod('static')->getReturnType(), $class))->toEqual(new UnknownT('static'));
 });
 
 it('folds nullability into a union, and never onto a type that already admits null', function (): void {

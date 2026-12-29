@@ -16,6 +16,7 @@ use Docuccino\Core\Inference\DType\ScalarT;
 use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Core\Inference\DType\UnknownT;
 use Docuccino\Core\Inference\DType\VoidT;
+use ReflectionClass;
 use ReflectionIntersectionType;
 use ReflectionNamedType;
 use ReflectionType;
@@ -29,22 +30,23 @@ use ReflectionUnionType;
  */
 final class NativeTypeMapper
 {
-    public function map(?ReflectionType $type): DType
+    /** @param  ReflectionClass<object>|null  $class  whose member the type is; a trait's counts as its user's */
+    public function map(?ReflectionType $type, ?ReflectionClass $class = null): DType
     {
         if ($type === null) {
             return new UnknownT('no declared type');
         }
 
         if ($type instanceof ReflectionUnionType) {
-            return UnionT::of(array_values(array_map(fn (ReflectionType $t): DType => $this->map($t), $type->getTypes())));
+            return UnionT::of(array_values(array_map(fn (ReflectionType $t): DType => $this->map($t, $class), $type->getTypes())));
         }
 
         if ($type instanceof ReflectionIntersectionType) {
-            return IntersectionT::of(array_values(array_map(fn (ReflectionType $t): DType => $this->map($t), $type->getTypes())));
+            return IntersectionT::of(array_values(array_map(fn (ReflectionType $t): DType => $this->map($t, $class), $type->getTypes())));
         }
 
         if ($type instanceof ReflectionNamedType) {
-            $mapped = $this->named($type->getName());
+            $mapped = $this->named(self::resolved($type->getName(), $class));
 
             if ($type->allowsNull() && $type->getName() !== 'null' && $type->getName() !== 'mixed') {
                 return UnionT::of([$mapped, new NullT]);
@@ -54,6 +56,20 @@ final class NativeTypeMapper
         }
 
         return new UnknownT('unsupported reflection type');
+    }
+
+    /**
+     * PHP 8.5 names the class behind `self` and `parent` itself, except in a trait; otherwise the word arrives as written.
+     *
+     * @param  ReflectionClass<object>|null  $class
+     */
+    private static function resolved(string $name, ?ReflectionClass $class): string
+    {
+        return match (strtolower($name)) {
+            'self' => $class?->getName(),
+            'parent' => ($class?->getParentClass() ?: null)?->getName(),
+            default => null,
+        } ?? $name;
     }
 
     private function named(string $name): DType

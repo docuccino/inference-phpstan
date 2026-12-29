@@ -151,7 +151,7 @@ final class ClassMetadataFactory
             }
             $properties[] = new PropertyMetadata(
                 name: $name,
-                type: $this->typeStrings->parse($tag['type'], $this->importsOf($reflection)),
+                type: $this->typeStrings->parse($tag['type'], $this->importsOf($reflection, $reflection->getFileName())),
                 summary: $tag['description'],
                 location: $location,
             );
@@ -238,15 +238,15 @@ final class ClassMetadataFactory
      */
     private function propertyType(ReflectionProperty $property, ?string $docComment): DType
     {
-        $native = $this->typeMapper->map($property->getType());
+        $native = $this->typeMapper->map($property->getType(), $property->getDeclaringClass());
         $precise = self::precise($native);
         if ($precise && ! self::parameterisable($native)) {
             return $native;
         }
 
         $declaring = $property->getDeclaringClass();
-        foreach ($this->writtenTypes($property, $docComment) as $written) {
-            $parsed = $this->typeStrings->parse($written, $this->importsOf($declaring));
+        foreach ($this->writtenTypes($property, $docComment) as [$written, $file]) {
+            $parsed = $this->typeStrings->parse($written, $this->importsOf($declaring, $file));
             $refined = $precise
                 ? self::parameterise($native, $parsed)
                 : (self::precise($parsed) ? $parsed : null);
@@ -262,24 +262,26 @@ final class ClassMetadataFactory
     /**
      * The docblock types that may speak for a property, most authoritative first. A promoted constructor
      * property may be documented in the constructor's `@param` or in its own `@var`, so both count and the
-     * `@param` wins; a plain property has only its `@var`.
+     * `@param` wins; a plain property has only its `@var`. Each comes with the file it is written in, a trait's for
+     * what a trait supplies.
      *
-     * @return list<string>
+     * @return list<array{string, string|false|null}>
      */
     private function writtenTypes(ReflectionProperty $property, ?string $docComment): array
     {
         $written = [];
 
         if ($property->isPromoted()) {
-            $param = $this->constructorParams($property->getDeclaringClass())[$property->getName()]['type'] ?? null;
+            $class = $property->getDeclaringClass();
+            $param = $this->constructorParams($class)[$property->getName()]['type'] ?? null;
             if ($param !== null) {
-                $written[] = $param;
+                $written[] = [$param, $class->getConstructor()?->getFileName()];
             }
         }
 
         $var = $this->docBlocks->varType($docComment);
         if ($var !== null) {
-            $written[] = $var;
+            $written[] = [$var, self::declarationOf($property->getDeclaringClass(), $property)->getFileName()];
         }
 
         return $written;
@@ -371,13 +373,34 @@ final class ClassMetadataFactory
         return $this->params[$name];
     }
 
-    /** @param  ReflectionClass<object>  $class */
-    private function importsOf(ReflectionClass $class): ImportContext
+    /**
+     * The trait a property is declared in, or its class where it is the class's own. PHP reports a trait's property as
+     * the using class's, and a class repeating one with the very same docblock can't be told from it.
+     *
+     * @param  ReflectionClass<object>  $class
+     * @return ReflectionClass<object>
+     */
+    private static function declarationOf(ReflectionClass $class, ReflectionProperty $property): ReflectionClass
     {
-        // No file (an internal or eval'd class) resolves to no imports, which forFile() already does.
-        $file = $class->getFileName() ?: '';
+        foreach ($class->getTraits() as $trait) {
+            if ($trait->hasProperty($property->getName()) && $trait->getProperty($property->getName())->getDocComment() === $property->getDocComment()) {
+                return self::declarationOf($trait, $property);
+            }
+        }
 
-        return $this->imports[$file] ??= ImportContext::forFile($file === '' ? null : $file);
+        return $class;
+    }
+
+    /**
+     * No file (an internal or eval'd class) resolves to no imports, which {@see ImportContext::forFile()} already does.
+     *
+     * @param  ReflectionClass<object>  $class  what `self` names
+     */
+    private function importsOf(ReflectionClass $class, string|false|null $file): ImportContext
+    {
+        $imports = $this->imports[(string) $file] ??= ImportContext::forFile($file ?: null);
+
+        return $imports->within($class);
     }
 
     /** Whether a type says something concrete: an `UnknownT`, anywhere in a union, means it doesn't. */
