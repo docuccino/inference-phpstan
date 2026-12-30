@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Inference\PhpStan\Runtime;
 
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PHPStan\Analyser\Scope;
 use PHPStan\Reflection\ReflectionProvider;
@@ -45,6 +46,14 @@ interface RuntimeAdapter
      * `$callback(PhpParser\Node $node, PHPStan\Analyser\Scope $scope): void` per node. Primes the file first.
      */
     public function processFile(string $file, callable $callback): void;
+
+    /**
+     * A file's name-resolved statements, as the analyser parsed them where it has; none for a file that cannot
+     * be read or parsed. Adds nothing to the analysed set.
+     *
+     * @return array<Node\Stmt>
+     */
+    public function statements(string $file): array;
 
     /**
      * How many files the analysed set holds. Grow-only, so the size identifies the set — which is what lets a

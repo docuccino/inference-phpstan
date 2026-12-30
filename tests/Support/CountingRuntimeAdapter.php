@@ -46,6 +46,11 @@ final class CountingRuntimeAdapter implements RuntimeAdapter
         $this->inner->processFile($file, $callback);
     }
 
+    public function statements(string $file): array
+    {
+        return $this->inner->statements($file);
+    }
+
     public function analysedFileCount(): int
     {
         return $this->inner->analysedFileCount();

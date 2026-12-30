@@ -33,6 +33,7 @@ use Docuccino\Core\Support\Fqcn;
 use Docuccino\Inference\PhpStan\Metadata\ClassMetadataFactory;
 use Docuccino\Inference\PhpStan\Runtime\FileWalks;
 use Docuccino\Inference\PhpStan\Runtime\RuntimeAdapter;
+use Docuccino\Inference\PhpStan\Support\ConstantFiles;
 use Docuccino\Inference\PhpStan\Support\ProjectFilter;
 use Docuccino\Inference\PhpStan\Support\SourceOrder;
 use Docuccino\Inference\PhpStan\Throwing\AnalyzedBodies;
@@ -117,6 +118,8 @@ final class PhpStanTypeEngine implements TypeEngine
     private ?CaseStatus $caseStatus = null;
 
     private ?CalleeResolver $callees = null;
+
+    private ?ConstantFiles $constantFiles = null;
 
     /**
      * The helpers a narrowed harvest is inside, outermost first: how deep it has followed the exception, and
@@ -237,7 +240,7 @@ final class PhpStanTypeEngine implements TypeEngine
             returns: $returns,
             throws: $throws,
             diagnostics: $truncation === null ? $diagnostics : [...$diagnostics, $truncation],
-            dependencyFiles: [$action->file, ...$harvest['files'], ...$throwAnalyzer->visitedFiles(), ...$this->drainRefinerFiles()],
+            dependencyFiles: $this->constantFiles()->with([$action->file, ...$harvest['files'], ...$throwAnalyzer->visitedFiles(), ...$this->drainRefinerFiles()]),
         );
     }
 
@@ -362,6 +365,12 @@ final class PhpStanTypeEngine implements TypeEngine
         return ResponseArms::sites($this->refiner()->refineArms($expr, $scope), $type, ResponseShapeRefiner::CANONICAL_RESPONSE);
     }
 
+    /** Every file an analysis answers with goes through here, so a value it read is keyed on where it was written. */
+    private function constantFiles(): ConstantFiles
+    {
+        return $this->constantFiles ??= new ConstantFiles($this->adapter, $this->appFilter);
+    }
+
     /**
      * @return list<string>
      */
@@ -465,13 +474,13 @@ final class PhpStanTypeEngine implements TypeEngine
                 : array_map(static fn (ReturnSite $site): ReturnSite => $site->withComponent($entry), $returned['returns']),
             throws: $returned['throws'],
             diagnostics: [...$narrowed['diagnostics'], ...$returned['diagnostics'], ...($truncation === null ? [] : [$truncation])],
-            dependencyFiles: [
+            dependencyFiles: $this->constantFiles()->with([
                 $callable->file,
                 ...($entryFile === null ? [] : [$entryFile]),
                 ...$narrowed['files'],
                 ...$returned['files'],
                 ...$this->drainRefinerFiles(),
-            ],
+            ]),
         );
     }
 
@@ -993,7 +1002,7 @@ final class PhpStanTypeEngine implements TypeEngine
                 $this->traceClosure($action, $visitor);
             }
 
-            return new TraceReport([$action->file]);
+            return new TraceReport($this->constantFiles()->with([$action->file]));
         }
 
         $tracer = new Tracer(
@@ -1016,7 +1025,7 @@ final class PhpStanTypeEngine implements TypeEngine
             // Best-effort: the visitor keeps what it harvested, the report keeps every file reached.
         }
 
-        return new TraceReport($tracer->visitedFiles());
+        return new TraceReport($this->constantFiles()->with($tracer->visitedFiles()));
     }
 
     /**

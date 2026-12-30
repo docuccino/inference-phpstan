@@ -18,6 +18,7 @@ use Docuccino\Inference\PhpStan\Runtime\PhpDocParserCopy;
 use Docuccino\Inference\PhpStan\Runtime\RealTimeFacades;
 use Docuccino\Inference\PhpStan\Runtime\RuntimeAdapter as RuntimeAdapterContract;
 use Docuccino\Inference\PhpStan\Runtime\RuntimeConfig;
+use Docuccino\Inference\PhpStan\Support\ParsedFiles;
 use FilesystemIterator;
 use PhpParser\Node\Expr;
 use PHPStan\Analyser\NodeScopeResolver;
@@ -191,6 +192,20 @@ final class RuntimeAdapter implements RuntimeAdapterContract
         $nodes = $this->parser()->parseFile($file);
         $scope = $this->scopeFactory()->create(ScopeContext::create($file));
         $this->nodeScopeResolver()->processNodes($nodes, $scope, $callback);
+    }
+
+    public function statements(string $file): array
+    {
+        // The analyser's own parser would keep an unprimed file without its bodies for good.
+        if (! isset($this->analysedFiles[$this->normalize($file)])) {
+            return (new ParsedFiles)->statements($file);
+        }
+
+        try {
+            return $this->parser()->parseFile($file);
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     public function analysedFileCount(): int

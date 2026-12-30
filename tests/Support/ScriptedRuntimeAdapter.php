@@ -75,6 +75,11 @@ final class ScriptedRuntimeAdapter implements RuntimeAdapter
         }
     }
 
+    public function statements(string $file): array
+    {
+        return [];
+    }
+
     public function analysedFileCount(): int
     {
         return $this->analysedFiles;
