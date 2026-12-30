@@ -25,6 +25,7 @@ use Docuccino\Core\Inference\StatusCodes;
 use Docuccino\Inference\PhpStan\Metadata\ClassMetadataFactory;
 use Docuccino\Inference\PhpStan\Runtime\RuntimeAdapter;
 use Docuccino\Inference\PhpStan\Support\ContentTypeHeader;
+use Docuccino\Inference\PhpStan\Support\EncodedData;
 use Docuccino\Inference\PhpStan\Support\FacadeCall;
 use Docuccino\Inference\PhpStan\Support\MadeResponseCall;
 use Docuccino\Inference\PhpStan\Support\OmissionSentinel;
@@ -276,7 +277,7 @@ final class ResponseShapeRefiner
         if ($expr instanceof Node\Expr\MethodCall) {
             $chain = $this->fluentChain->peel($expr, $scope);
             if ($chain !== null) {
-                return ResponseArms::allLaid($this->armsOf($chain['receiver'], $scope, $depth, $paramNames) ?? [$this->bare($chain['receiver'], $scope)], $chain);
+                return ResponseArms::allLaid($this->armsOf($chain['receiver'], $scope, $depth, $paramNames) ?? [$this->bare($chain['receiver'], $scope)], $chain, $this->isPlain($chain['receiver'], $scope));
             }
 
             $render = $this->rendering($expr, $scope);
@@ -357,7 +358,7 @@ final class ResponseShapeRefiner
         if ($expr instanceof Node\Expr\MethodCall) {
             $chain = $this->fluentChain->peel($expr, $scope);
             if ($chain !== null) {
-                return ResponseArms::laid($this->refineExpr($chain['receiver'], $scope, $paramNames, $depth) ?? $this->bare($chain['receiver'], $scope), $chain);
+                return ResponseArms::laid($this->refineExpr($chain['receiver'], $scope, $paramNames, $depth) ?? $this->bare($chain['receiver'], $scope), $chain, $this->isPlain($chain['receiver'], $scope));
             }
         }
 
@@ -366,7 +367,7 @@ final class ResponseShapeRefiner
         if ($expr instanceof Node\Expr\Variable) {
             $restated = $this->restated($expr, $scope);
             if ($restated !== null) {
-                return $this->restate($this->refineBuilt($expr, $scope, $paramNames, $depth) ?? $this->bare($expr, $scope), $restated, $expr);
+                return $this->restate($this->refineBuilt($expr, $scope, $paramNames, $depth) ?? $this->bare($expr, $scope), $restated, $expr, $this->isPlain($expr, $scope));
             }
         }
 
@@ -599,9 +600,7 @@ final class ResponseShapeRefiner
 
                     continue;
                 }
-                $refined = $refined->contentType === null
-                    ? self::labelledContentType($refined, $expr, $node->getStatements())
-                    : $refined;
+                $refined = self::labelledContentType($refined, $expr, $node->getStatements());
                 // The framework's own rendering of the object carries nothing the call could bind.
                 $declared = $this->declared($refined, $callee) ?? $refined;
                 $read[] = $declared->statusOfPayload ? $declared : $this->bindCall($declared, $callee, $render['call'], $render['scope'], $paramNames);
@@ -834,7 +833,7 @@ final class ResponseShapeRefiner
      *
      * @param  Restated  $restated
      */
-    private function restate(RefinedResponse $built, array $restated, Node\Expr\Variable $local): ?RefinedResponse
+    private function restate(RefinedResponse $built, array $restated, Node\Expr\Variable $local, bool $plain): ?RefinedResponse
     {
         [$status, $unknown] = [$restated['status'], $restated['statusUnknown']];
         if ($restated['mayAlsoBe'] !== [] && ! $unknown) {
@@ -851,7 +850,7 @@ final class ResponseShapeRefiner
             'contentTypeUnknown' => $restated['contentTypeUnknown'],
             'body' => $restated['body'],
             'bodyUnknown' => $restated['bodyUnknown'],
-        ]);
+        ], $plain);
     }
 
     /**
@@ -876,9 +875,11 @@ final class ResponseShapeRefiner
         [$provenance, $statusTexts] = [[], []];
         $body = $args->at(0);
         if (! in_array($class, self::JSON_FQCNS, true)) {
-            [$payload, $contentType] = $this->plainBody($this->contentOf($args, 0, $scope), $contentType, $class);
+            [$payload, $contentType] = $this->plainBody($this->contentOf($args, 0, $scope), $contentType, $class, $this->encoded($body, $scope));
         } elseif ($body !== null) {
-            $payload = $this->payloadOf($scope->getType($body));
+            // Laravel's fourth argument; Symfony's is a bool, which is no options.
+            $options = $args->at(3);
+            $payload = $this->payloadOf(EncodedData::of($scope->getType($body), $options === null ? null : $scope->getType($options)));
         }
         if ($body !== null) {
             [$provenance, $statusTexts] = $this->bodyProvenance($body, $scope, $paramNames);
@@ -936,7 +937,7 @@ final class ResponseShapeRefiner
 
         [$payload, $contentType] = $made['view']
             ? [new ClassT(self::VIEW), $contentType]
-            : $this->plainBody($this->contentOf($args, 0, $scope), $contentType, self::PLAIN_RESPONSE);
+            : $this->plainBody($this->contentOf($args, 0, $scope), $contentType, self::PLAIN_RESPONSE, $this->encoded($args->at(0), $scope));
 
         if ($payload === null && $contentType === null && $statusSource === null && $status instanceof LiteralT && $status->value === 200) {
             return null;
@@ -1096,10 +1097,22 @@ final class ResponseShapeRefiner
             [$payload, $contentType] = $this->plainBody($type, $contentType, $root);
         } else {
             // A JSON response handed no data sends `{}`, which no `null` describes.
-            $payload = $type === null || $type->isNull()->yes() ? null : $this->payloadOf($type);
+            $payload = $type === null || $type->isNull()->yes() ? null : $this->payloadOf(EncodedData::of($type, $this->subclassOptions($class, $root, $args, $scope)));
         }
 
         return [$payload, ...($body === null ? [[], []] : $this->bodyProvenance($body, $scope, $paramNames)), $contentType];
+    }
+
+    /** The encoding options a derived response's constructors hand the framework's, fixed there or passed here. */
+    private function subclassOptions(string $class, string $root, ArgumentSlots $args, Scope $scope): ?Type
+    {
+        $landing = $this->subclassArguments->options($class, $root);
+        if ($landing !== null && isset($landing['expr'])) {
+            return $this->fileAnalyzer->scopeAtCall($landing['file'], $landing['call'])?->getType($landing['expr']);
+        }
+        $passed = $landing === null ? null : $args->at($landing['parameter']);
+
+        return $passed === null ? null : $scope->getType($passed);
     }
 
     /**
@@ -1110,21 +1123,42 @@ final class ResponseShapeRefiner
      *
      * @param  ?Type  $content  null where nothing can see it
      * @param  string  $class  the framework response it is handed to
+     * @param  ?DType  $encoded  {@see encoded()}
      * @return array{?DType, ?string}
      */
-    private function plainBody(?Type $content, ?string $stated, string $class): array
+    private function plainBody(?Type $content, ?string $stated, string $class, ?DType $encoded = null): array
     {
         $morphs = $class === self::PLAIN_RESPONSE;
+        $kind = PlainContent::of($content, $morphs);
+        if ($stated !== null && ($encoded !== null || $kind === PlainContent::TEXT) && PlainContent::isJsonText(ScalarT::string(), $stated)) {
+            return [$encoded, $stated];
+        }
 
-        return match (PlainContent::of($content, $morphs)) {
-            PlainContent::EMPTY => [new VoidT, null],
-            PlainContent::JSON => [$content === null ? null : $this->payloadOf($content), null],
+        return match ($kind) {
+            PlainContent::EMPTY => [new VoidT, $stated],
+            PlainContent::JSON => [$json = $content === null ? null : $this->payloadOf($content), $json === null ? PlainContent::JSON_MEDIA_TYPE : null],
             PlainContent::RENDERED => [new ClassT(self::VIEW), $stated],
             PlainContent::TEXT => [$content === null ? null : PlainContent::text($content), $stated ?? PlainContent::DEFAULT_MEDIA_TYPE],
             PlainContent::UNREAD => PlainContent::mayBeJson($content, $morphs)
                 ? [null, PlainContent::ANY_MEDIA_TYPE]
                 : [null, $stated ?? PlainContent::DEFAULT_MEDIA_TYPE],
         };
+    }
+
+    /**
+     * What `json_encode($data)` written as content decodes to; null for any other, or for flags that may reshape it.
+     */
+    private function encoded(?Node\Expr $content, Scope $scope): ?DType
+    {
+        if (! $content instanceof Node\Expr\FuncCall || ! $content->name instanceof Node\Name || $content->name->toLowerString() !== 'json_encode' || $content->isFirstClassCallable()) {
+            return null;
+        }
+
+        $args = ArgumentSlots::of($content->getArgs(), ['value', 'flags', 'depth']);
+        $flags = $args->at(1);
+        $kept = $flags === null ? $args->knows(1) : ! LinkFacts::encoding($scope->getType($flags))['bodyUnknown'];
+
+        return $kept && $args->at(0) !== null ? $this->payloadOf($scope->getType($args->at(0))) : null;
     }
 
     /** The type of the content in one slot: `''` where the call provably passed none, null where a spread may hold it. */
@@ -1170,6 +1204,14 @@ final class ResponseShapeRefiner
         $parameters = $this->reflectionProvider->getClass($class)->getConstructor()->getVariants()[0]->getParameters();
 
         return ($parameters[$index] ?? null)?->getDefaultValue();
+    }
+
+    /** Whether an expression is Laravel's plain response, or an application's subclass of it. */
+    private function isPlain(Node\Expr $expr, Scope $scope): bool
+    {
+        $type = $this->translator->translate($scope->getType($expr));
+
+        return $type instanceof ClassT && $this->responseRoot($type->fqcn) === self::PLAIN_RESPONSE;
     }
 
     /** What a chain's receiver is when nothing was recovered of it: nothing, but of its own class. */
@@ -1462,7 +1504,7 @@ final class ResponseShapeRefiner
      * The body and status arguments of a `response()->json()`/`noContent()` call, made on the factory or through
      * a facade proxying it ({@see FacadeCall}), or null for any other call.
      *
-     * @return array{method: string, body: Node\Expr|null, status: Node\Expr|null, defaultStatus: int|null}|null
+     * @return array{method: string, body: Node\Expr|null, status: Node\Expr|null, defaultStatus: int|null, options: Node\Expr|null}|null
      */
     private function factoryArguments(Node\Expr\MethodCall|Node\Expr\StaticCall $call, Scope $scope): ?array
     {
@@ -1602,9 +1644,7 @@ final class ResponseShapeRefiner
             }
 
             // first documentable return wins (a helper's single response)
-            return $refined->contentType === null
-                ? self::labelledContentType($refined, $expr, $node->getStatements())
-                : $refined;
+            return self::labelledContentType($refined, $expr, $node->getStatements());
         }
 
         return $delegation;
@@ -1618,9 +1658,12 @@ final class ResponseShapeRefiner
      */
     private static function labelledContentType(RefinedResponse $refined, Node\Expr $returned, array $statements): RefinedResponse
     {
-        $label = ContentTypeLabel::of($statements, $returned);
+        // One stated where the response was built stands; what a plain response is labelled unless told does not.
+        $plain = in_array($refined->contentType, [PlainContent::DEFAULT_MEDIA_TYPE, PlainContent::ANY_MEDIA_TYPE], true);
+        $label = $refined->contentType === null || $plain ? ContentTypeLabel::of($statements, $returned) : null;
+        $sent = $label === null ? $refined : $refined->withContentType($label);
 
-        return $label === null ? $refined : $refined->withContentType($label);
+        return $plain && PlainContent::isJsonText($sent->payload, $sent->contentType) ? $sent->withUnreadBody() : $sent;
     }
 
     /**

@@ -8,6 +8,7 @@ use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\ListT;
 use Docuccino\Core\Inference\DType\MapT;
 use Docuccino\Core\Inference\DType\ScalarT;
+use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Inference\PhpStan\Tests\Support\FixtureRunner;
 
 /**
@@ -21,7 +22,7 @@ beforeEach(function (): void {
 });
 
 it('reads a failed validation’s messages as each field’s list of messages, however they are reached', function (): void {
-    $methods = ['exceptionErrors', 'inheritedErrors', 'bagMessages', 'bagArray', 'bagJson', 'overriddenErrors'];
+    $methods = ['exceptionErrors', 'inheritedErrors', 'bagMessages', 'bagArray', 'bagJson', 'contractArray', 'contractMessages', 'contractAll', 'contractField', 'contractWhole', 'ownBag', 'overriddenErrors'];
     $read = [];
     foreach (FixtureRunner::analyzeMany('app/Http/Controllers/ValidationErrorsController.php', 'App\\Http\\Controllers\\ValidationErrorsController', $methods) as $method => $raw) {
         $analysis = ActionAnalysis::fromArray($raw);
@@ -35,6 +36,10 @@ it('reads a failed validation’s messages as each field’s list of messages, h
 
     $byField = (new MapT(ScalarT::string(), new ListT(ScalarT::string())))->toArray();
 
+    // An application's own bag says what it holds, and nothing the framework's does is said for it.
+    expect($read['ownBag'])->not->toBe($byField);
+    unset($read['ownBag']);
+
     expect($read)->toBe([
         'exceptionErrors' => $byField,
         // A subclass that leaves `errors()` alone sends the framework's map.
@@ -43,6 +48,13 @@ it('reads a failed validation’s messages as each field’s list of messages, h
         // A release that declares these a bare `array` reads them as the same map.
         'bagArray' => $byField,
         'bagJson' => $byField,
+        // `$e->validator` is a contract, whose `getMessageBag()` is the bag its `errors()` names.
+        'contractArray' => $byField,
+        'contractMessages' => $byField,
+        // Every message in one list, and one field's messages, as the framework's own bag declares them.
+        'contractAll' => (new ListT(ScalarT::string()))->toArray(),
+        'contractField' => (new ListT(UnionT::of([ScalarT::string(), new ListT(ScalarT::string())])))->toArray(),
+        'contractWhole' => (new ClassT('Illuminate\\Support\\MessageBag'))->toArray(),
         // One that overrides it sends what its override returns.
         'overriddenErrors' => (new ListT(ScalarT::string()))->toArray(),
     ]);

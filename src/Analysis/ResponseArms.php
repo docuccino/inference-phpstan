@@ -8,6 +8,7 @@ use Docuccino\Core\Inference\ComponentDeclaration;
 use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\DType;
 use Docuccino\Core\Inference\DType\VoidT;
+use Docuccino\Inference\PhpStan\Support\PlainContent;
 use PhpParser\Node;
 
 /**
@@ -31,8 +32,9 @@ final class ResponseArms
      *
      * @param  PeeledChain  $chain
      */
-    public static function laid(RefinedResponse $refined, array $chain): ?RefinedResponse
+    public static function laid(RefinedResponse $refined, array $chain, bool $plain = false): ?RefinedResponse
     {
+        $built = $refined;
         if ($chain['body'] !== null) {
             $refined = $refined->withBody($chain['body']);
         } elseif ($chain['bodyUnknown']) {
@@ -51,7 +53,23 @@ final class ResponseArms
             $refined = $refined->withUnreadStatus();
         }
 
-        return $refined->isDocumentable() ? $refined : null;
+        $refined = $refined->isDocumentable() ? $refined : null;
+
+        return $plain && $refined !== null ? self::plain($refined, $built->payload, $chain['contentTypeUnknown']) : $refined;
+    }
+
+    /** Laravel's plain response, never JSON for want of a label: an unread one is any at all, the default Symfony's. */
+    private static function plain(RefinedResponse $sent, ?DType $built, bool $unread): RefinedResponse
+    {
+        if ($sent->contentType === null && ! $sent->payload instanceof VoidT) {
+            $sent = $sent->withContentType(match (true) {
+                $unread, $built === null => PlainContent::ANY_MEDIA_TYPE,
+                $built instanceof VoidT => PlainContent::DEFAULT_MEDIA_TYPE,
+                default => null,
+            });
+        }
+
+        return PlainContent::isJsonText($sent->payload, $sent->contentType) ? $sent->withUnreadBody() : $sent;
     }
 
     /**
@@ -61,11 +79,11 @@ final class ResponseArms
      * @param  PeeledChain  $chain
      * @return non-empty-list<RefinedResponse>|null
      */
-    public static function allLaid(array $arms, array $chain): ?array
+    public static function allLaid(array $arms, array $chain, bool $plain = false): ?array
     {
         $laid = [];
         foreach ($arms as $arm) {
-            $each = self::laid($arm, $chain);
+            $each = self::laid($arm, $chain, $plain);
             if ($each === null) {
                 return null;
             }

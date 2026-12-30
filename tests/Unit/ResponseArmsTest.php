@@ -173,3 +173,21 @@ it('takes the status echoes out of a body whose status a chain restates, and onl
     'a status stated and unread' => [armChain(statusUnknown: true), false],
     'a header only' => [armChain(contentType: 'application/problem+json'), true],
 ]);
+
+it('publishes a plain response as JSON only where its content or a header makes it JSON', function (RefinedResponse $built, array $chain, ?string $mediaType, ?DType $body): void {
+    $laid = ResponseArms::laid($built, $chain, plain: true);
+
+    expect($laid?->contentType)->toBe($mediaType)
+        ->and($laid?->payload)->toEqual($body);
+})->with([
+    'content nobody can read' => [new RefinedResponse(new LiteralT('gone'), contentType: 'text/html'), armChain(410, unknown: true, bodyUnknown: true), '*/*', null],
+    'headers nobody can read' => [new RefinedResponse(new LiteralT('gone'), contentType: 'text/html'), armChain(unknown: true), '*/*', new LiteralT('gone')],
+    'text on one built empty' => [new RefinedResponse(new VoidT), armChain(body: ScalarT::string()), 'text/html', ScalarT::string()],
+    'text on one nothing was read of' => [new RefinedResponse, armChain(body: ScalarT::string()), '*/*', ScalarT::string()],
+    'nothing, still' => [new RefinedResponse(new VoidT), armChain(204), null, new VoidT],
+    // An array was morphed, and what follows leaves its label.
+    'an array, then a status' => [new RefinedResponse(new ArrayShapeT([])), armChain(422), null, new ArrayShapeT([])],
+    // JSON text is what it decodes to, which is not a string.
+    'text labelled as JSON' => [new RefinedResponse(ScalarT::string(), contentType: 'text/html'), armChain(contentType: 'application/problem+json'), 'application/problem+json', null],
+    'text labelled as CSV' => [new RefinedResponse(ScalarT::string(), contentType: 'text/html'), armChain(contentType: 'text/csv'), 'text/csv', ScalarT::string()],
+]);

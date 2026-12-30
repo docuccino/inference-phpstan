@@ -110,10 +110,15 @@ it('documents a response marked not modified as a 304 with no body', function ()
 
 it('claims no body but keeps the status where a link may have changed the body in a way nobody can read', function (string $method): void {
     // Data read off the request, an encoding that sends an empty list as `{}`, a JSONP callback that wraps
-    // the body in JavaScript, JSON text nobody decodes, and content and headers nobody can read: the body is unknown, the media type no
-    // longer the one it was built with, and the 202 still the status sent.
+    // the body in JavaScript, and JSON text nobody decodes: the body is unknown, the media type no longer the one it was built with, and the 202 still the status sent.
     expect(responseChainReturn($method))->toEqual(new ClassT(RESPONSE_CHAIN_JSON, [new UnknownT('payload not folded'), new LiteralT(202)]));
-})->with(['forceObject', 'callback', 'twoUnread', 'twoUnreadThenStatus', 'json'])->group('fixture');
+})->with(['forceObject', 'callback', 'twoUnreadThenStatus', 'json'])->group('fixture');
+
+it('claims no media type for a plain response whose content and headers nobody can read', function (): void {
+    // `response()` sends a string as `text/html`, an array as JSON, and either under whatever header the request
+    // carried, so JSON is only one of the labels it may go out with.
+    expect(responseChainReturn('twoUnread'))->toEqual(new ClassT(RESPONSE_CHAIN_JSON, [new UnknownT('payload not folded'), new LiteralT(202), new LiteralT('*/*')]));
+})->group('fixture');
 
 it('reads data handed to setData() as the constructor reads it', function (): void {
     // `$request->all()` is whatever array the request carries: a body, but not the one it was built with.

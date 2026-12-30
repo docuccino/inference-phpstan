@@ -30,3 +30,17 @@ it('reads the body and status wherever the call writes them', function (string $
     'a dynamic name' => ['response()->{$method}($data)', null],
     'a first-class callable' => ['response()->json(...)', null],
 ]);
+
+it('reads the encoding options wherever a json() call writes them', function (string $code, ?string $expected): void {
+    $call = (new ParserFactory)->createForNewestSupportedVersion()->parse('<?php '.$code.';')[0]->expr;
+    $options = ResponseFactoryCall::arguments($call)['options'];
+
+    expect($options === null ? null : (new Standard)->prettyPrintExpr($options))->toBe($expected);
+})->with([
+    'fourth' => ['response()->json($data, 200, [], $flags)', '$flags'],
+    'named' => ['response()->json($data, options: $flags)', '$flags'],
+    'none' => ['response()->json($data, 200)', null],
+    'a spread nobody can read' => ['response()->json(...$args)', null],
+    // Its third is its headers, and it has no fourth.
+    'noContent' => ['response()->noContent(204, [], [], $flags)', null],
+]);

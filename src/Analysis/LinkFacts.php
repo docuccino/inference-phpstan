@@ -55,9 +55,12 @@ final class LinkFacts
         };
 
         // Content that is JSON is relabelled as JSON, and content that may be has an unknown label.
-        $relabelled = $read === PlainContent::JSON || ($read === PlainContent::UNREAD && $morphs);
-
-        return ['body' => $body, 'bodyUnknown' => $body === null, 'contentTypeUnknown' => $relabelled] + self::untouched();
+        return [
+            'body' => $body,
+            'bodyUnknown' => $body === null,
+            'contentType' => $read === PlainContent::JSON ? PlainContent::JSON_MEDIA_TYPE : null,
+            'contentTypeUnknown' => $read === PlainContent::UNREAD && PlainContent::mayBeJson($content, $morphs),
+        ] + self::untouched();
     }
 
     /**

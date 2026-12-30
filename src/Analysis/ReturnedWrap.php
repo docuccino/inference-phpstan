@@ -11,6 +11,8 @@ use Docuccino\Inference\PhpStan\Extensions\VendorConcern;
 use Docuccino\Inference\PhpStan\Throwing\ConstantSource;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
+use PHPStan\Reflection\MethodReflection;
+use ReflectionClass;
 
 /**
  * The wrap written on a spatie Data object in the very expression that returns it:
@@ -37,6 +39,45 @@ final class ReturnedWrap
     private const RESPONSABLE = 'Spatie\\LaravelData\\Concerns\\ResponsableData';
 
     /**
+     * `$type` as {@see onto()} reads it, sent under the status its last `withResponseStatus()` names: a
+     * `JsonResponse` of it, as `toResponse()` would be with that status set. Only where laravel-data itself
+     * decides the status: a class with a `calculateResponseStatus()` of its own need not read the one written.
+     *
+     * @param  callable(string): void  $read
+     */
+    public static function sentAs(ClassT $type, Node\Expr $expr, Scope $scope, callable $read): ClassT
+    {
+        $wrapped = self::onto($type, $expr, $scope, $read);
+        for ($call = $expr; $call instanceof Node\Expr\MethodCall; $call = $call->var) {
+            $method = self::method($call, $scope);
+            if ($method === null) {
+                return $wrapped;
+            }
+
+            // Read off the object's own class: the method's declarer is the base it inherits from.
+            $class = $scope->getType($call)->getObjectClassReflections()[0] ?? null;
+            if ($class === null) {
+                return $wrapped;
+            }
+
+            $class = $class->getNativeReflection();
+            if ($method->getName() === self::STATUS) {
+                $status = self::status($call, $scope, $read);
+
+                return $status !== null && VendorConcern::provides($class, self::RESPONSABLE, self::STATUS) && VendorConcern::provides($class, self::RESPONSABLE, 'calculateResponseStatus')
+                    ? new ClassT(ResponseShapeRefiner::CANONICAL_RESPONSE, [$wrapped, $status])
+                    : $wrapped;
+            }
+
+            if (! self::passes($class, $method->getName(), [self::WRAPPABLE, ...self::PASSED_THROUGH])) {
+                return $wrapped;
+            }
+        }
+
+        return $wrapped;
+    }
+
+    /**
      * `$type`, the type of the returned `$expr`, with the wrap its last wrapping call gives it. `$read` is
      * handed each file a class constant the key names is declared in ({@see ConstantSource}).
      *
@@ -45,9 +86,7 @@ final class ReturnedWrap
     public static function onto(ClassT $type, Node\Expr $expr, Scope $scope, callable $read): ClassT
     {
         for ($call = $expr; $call instanceof Node\Expr\MethodCall; $call = $call->var) {
-            $method = $call->name instanceof Node\Identifier && ! $call->isFirstClassCallable()
-                ? $scope->getMethodReflection($scope->getType($call->var), $call->name->toString())
-                : null;
+            $method = self::method($call, $scope);
             if ($method === null) {
                 return $type;
             }
@@ -65,13 +104,41 @@ final class ReturnedWrap
                     : $type;
             }
 
-            $concerns = $name === self::STATUS ? [self::RESPONSABLE] : self::PASSED_THROUGH;
-            if (array_filter($concerns, static fn (string $concern): bool => VendorConcern::provides($class, $concern, $name)) === []) {
+            if (! self::passes($class, $name, $name === self::STATUS ? [self::RESPONSABLE] : self::PASSED_THROUGH)) {
                 return $type;
             }
         }
 
         return $type;
+    }
+
+    private static function method(Node\Expr\MethodCall $call, Scope $scope): ?MethodReflection
+    {
+        return $call->name instanceof Node\Identifier && ! $call->isFirstClassCallable()
+            ? $scope->getMethodReflection($scope->getType($call->var), $call->name->toString())
+            : null;
+    }
+
+    /**
+     * @param  ReflectionClass<object>  $class
+     * @param  list<string>  $concerns
+     */
+    private static function passes(ReflectionClass $class, string $method, array $concerns): bool
+    {
+        return array_filter($concerns, static fn (string $concern): bool => VendorConcern::provides($class, $concern, $method)) !== [];
+    }
+
+    /** @param  callable(string): void  $read */
+    private static function status(Node\Expr\MethodCall $call, Scope $scope, callable $read): ?LiteralT
+    {
+        $argument = $call->getArgs()[0] ?? null;
+        if ($argument === null || $argument->unpack) {
+            return null;
+        }
+        array_map($read, ConstantSource::files($argument->value, $scope->getClassReflection()?->getName()));
+        $statuses = $scope->getType($argument->value)->getConstantScalarValues();
+
+        return count($statuses) === 1 && is_int($statuses[0]) ? new LiteralT($statuses[0]) : null;
     }
 
     private static function key(Node\Expr\MethodCall $call, Scope $scope): ?LiteralT

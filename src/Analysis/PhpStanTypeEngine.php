@@ -346,7 +346,7 @@ final class PhpStanTypeEngine implements TypeEngine
         if (! ResponseShapeRefiner::isResponseFqcn($type->fqcn)) {
             // The router sends a returned Responsable as its `toResponse()`, so an application-written one
             // answers for the object rather than the class's own shape.
-            $rendered = $this->refiner()->renderedByOverride($expr, $scope) ?? [ReturnedWrap::onto($type, $expr, $scope, $this->refiner()->touchProject(...))];
+            $rendered = $this->refiner()->renderedByOverride($expr, $scope) ?? [ReturnedWrap::sentAs($type, $expr, $scope, $this->refiner()->touchProject(...))];
 
             return array_map(static fn (DType $each): array => ['type' => $each, 'component' => null], $rendered);
         }

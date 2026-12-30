@@ -31,11 +31,11 @@ final class ResponseFactoryCall
     private const STATUS_POSITION = [self::JSON => 1, self::NO_CONTENT => 0];
 
     /**
-     * The call's body and status arguments, and whether a status it wrote nothing for is provably the
+     * The call's body, status and encoding options arguments, and whether a status it wrote nothing for is provably the
      * framework's default; null for any other call, a dynamic name, or a first-class callable — which has a
      * placeholder where its arguments go.
      *
-     * @return array{method: string, body: Node\Expr|null, status: Node\Expr|null, defaultStatus: int|null}|null
+     * @return array{method: string, body: Node\Expr|null, status: Node\Expr|null, defaultStatus: int|null, options: Node\Expr|null}|null
      */
     public static function arguments(Node\Expr\MethodCall $call): ?array
     {
@@ -61,6 +61,7 @@ final class ResponseFactoryCall
             'body' => $method === self::JSON ? ($slots->at(0) ?? $slots->at('data')) : null,
             'status' => $slots->at($position) ?? $slots->at('status'),
             'defaultStatus' => $slots->knows($position) ? self::DEFAULT_STATUS[$method] : null,
+            'options' => $method === self::JSON ? ($slots->at(3) ?? $slots->at('options')) : null,
         ];
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Inference\PhpStan\Support;
 
+use Docuccino\Core\Contract\MediaType;
 use Docuccino\Core\Inference\DType\DType;
 use Docuccino\Core\Inference\DType\LiteralT;
 use Docuccino\Core\Inference\DType\ScalarT;
@@ -42,6 +43,9 @@ final class PlainContent
 
     /** What Symfony labels a body nobody gave a `Content-Type`. */
     public const DEFAULT_MEDIA_TYPE = 'text/html';
+
+    /** What Laravel labels content it morphs. */
+    public const JSON_MEDIA_TYPE = 'application/json';
 
     /** The label of content that may be sent as JSON or as text: any media type at all. */
     public const ANY_MEDIA_TYPE = '*/*';
@@ -126,6 +130,13 @@ final class PlainContent
         return $folded !== null && is_scalar($folded[0]) && ! is_bool($folded[0])
             ? new LiteralT((string) $folded[0])
             : ScalarT::string();
+    }
+
+    /** Whether a body read as text is sent as JSON, so it is JSON text: what it decodes to, and no string. */
+    public static function isJsonText(?DType $body, ?string $mediaType): bool
+    {
+        return MediaType::isJson(MediaType::base($mediaType) ?? self::JSON_MEDIA_TYPE)
+            && (($body instanceof LiteralT && is_string($body->value)) || ($body instanceof ScalarT && $body->toArray() === ScalarT::string()->toArray()));
     }
 
     private static function morphed(Type $content): bool

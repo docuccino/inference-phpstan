@@ -13,6 +13,7 @@ use PHPStan\Reflection\ReflectionProvider;
 use PHPStan\Reflection\ReflectionProviderStaticAccessor;
 use PHPStan\Type\ArrayType;
 use PHPStan\Type\Constant\ConstantArrayType;
+use PHPStan\Type\Constant\ConstantBooleanType;
 use PHPStan\Type\Constant\ConstantIntegerType;
 use PHPStan\Type\Constant\ConstantStringType;
 use PHPStan\Type\MixedType;
@@ -69,7 +70,9 @@ it('reads content as the constructor reads it, replacing the body and no status'
     'nothing' => [new ConstantStringType(''), LINK_FACTS_PLAIN, ['body' => new VoidT]],
     'a view' => [new ObjectType('Illuminate\\Contracts\\Support\\Renderable'), LINK_FACTS_PLAIN, ['body' => new ClassT('Illuminate\\Contracts\\View\\View')]],
     // Laravel morphs an array to JSON and labels it so, over any header.
-    'an array, morphed' => [new ArrayType(new MixedType, new MixedType), LINK_FACTS_PLAIN, ['body' => new ArrayShapeT([]), 'contentTypeUnknown' => true]],
+    'an array, morphed' => [new ArrayType(new MixedType, new MixedType), LINK_FACTS_PLAIN, ['body' => new ArrayShapeT([]), 'contentType' => 'application/json']],
+    // A file's bytes or `false` are never morphed, so the label stands.
+    'content that cannot be JSON' => [new UnionType([new StringType, new ConstantBooleanType(false)]), LINK_FACTS_PLAIN, ['bodyUnknown' => true]],
     // Content that may be JSON may have been relabelled as JSON.
     'content of any type' => [new MixedType, LINK_FACTS_PLAIN, ['bodyUnknown' => true, 'contentTypeUnknown' => true]],
     'content nobody can see' => [null, LINK_FACTS_PLAIN, ['bodyUnknown' => true, 'contentTypeUnknown' => true]],

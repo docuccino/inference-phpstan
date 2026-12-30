@@ -11,6 +11,7 @@ use Docuccino\Inference\PhpStan\Extensions\ResourceCollectionReturnTypeExtension
 use Docuccino\Inference\PhpStan\Extensions\ResourceCollectionTransformReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Extensions\ResponseFactoryFacadeReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Extensions\ResponseJsonReturnTypeExtension;
+use Docuccino\Inference\PhpStan\Extensions\ValidatorMessageBagReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Runtime\BootFailedException;
 use Docuccino\Inference\PhpStan\Runtime\FacadeAliases;
 use Docuccino\Inference\PhpStan\Runtime\PhpDocParserCopy;
@@ -281,6 +282,7 @@ final class RuntimeAdapter implements RuntimeAdapterContract
             DataTransformReturnTypeExtension::class => 'dynamicMethodReturnTypeExtension',
             ResourceCollectionTransformReturnTypeExtension::class => 'dynamicMethodReturnTypeExtension',
             ResourceCollectionReturnTypeExtension::class => 'dynamicStaticMethodReturnTypeExtension',
+            ValidatorMessageBagReturnTypeExtension::class => 'dynamicMethodReturnTypeExtension',
         ] as $extensionClass => $tag) {
             $services .= <<<NEON
                     -

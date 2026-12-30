@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Inference\PhpStan\Extensions;
 
+use Docuccino\Inference\PhpStan\Support\EncodedData;
 use Docuccino\Inference\PhpStan\Support\ResponseFactoryCall;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\MethodCall;
@@ -71,7 +72,7 @@ final class ResponseJsonReturnTypeExtension implements DynamicMethodReturnTypeEx
         if ($call['method'] === ResponseFactoryCall::JSON && $call['body'] === null) {
             return null;
         }
-        $payload = $call['body'] === null ? new VoidType : $scope->getType($call['body']);
+        $payload = $call['body'] === null ? new VoidType : EncodedData::of($scope->getType($call['body']), $call['options'] === null ? null : $scope->getType($call['options']));
 
         return new GenericObjectType(self::JSON_RESPONSE, [$payload, $this->status($call, $scope)]);
     }

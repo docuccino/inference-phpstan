@@ -170,6 +170,11 @@ it('settles a keyed array on its key type, the same rule the docblock grammar us
     'a mixed key, which PHPStan has already cast' => [new MixedType, ListT::class],
 ]);
 
+it('leaves an array whose type names neither its keys nor its values open to being a list or an object', function (): void {
+    expect(translate(new ArrayType(new MixedType, new MixedType)))->toEqual(new MapT(UnionT::of([ScalarT::int(), ScalarT::string()]), new UnknownT('mixed')))
+        ->and(translate(new ArrayType(new IntegerType, new MixedType)))->toEqual(new ListT(new UnknownT('mixed')));
+});
+
 it('maps a list to ListT, not to a keyed map', function (): void {
     // A `list<V>` is an int-keyed ArrayType intersected with the list accessory. Decomposing the
     // intersection first would drop that accessory and emit an object schema for a JSON array.
