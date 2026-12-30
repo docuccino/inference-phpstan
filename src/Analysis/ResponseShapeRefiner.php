@@ -1550,7 +1550,7 @@ final class ResponseShapeRefiner
     }
 
     /** A file an answer was read out of, recorded where it is the application's own. */
-    private function touchProject(string $file): void
+    public function touchProject(string $file): void
     {
         if ($this->appFilter->isProjectFile($file)) {
             $this->touch($file);
