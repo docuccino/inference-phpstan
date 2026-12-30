@@ -7,6 +7,9 @@ use Docuccino\Core\Inference\DType\ArrayShapeT;
 use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\DType;
 use Docuccino\Core\Inference\DType\LiteralT;
+use Docuccino\Core\Inference\DType\MapT;
+use Docuccino\Core\Inference\DType\ScalarT;
+use Docuccino\Core\Inference\DType\UnknownT;
 use Docuccino\Inference\PhpStan\Tests\Support\FixtureRunner;
 
 /**
@@ -89,8 +92,9 @@ it('answers each exception with the problem the helper’s arm builds for it', f
     'built by a factory' => ['Illuminate\\Auth\\AuthenticationException', 401, [
         'type' => 'about:blank', 'title' => 'Unauthenticated', 'status' => 401, 'detail' => 'Sign in to continue.', 'instance' => 'scalar',
     ]],
+    // `getStatusCode()` is an int on the interface the arm tests for, whichever it is.
     'built with the status the exception carries' => ['Symfony\\Component\\HttpKernel\\Exception\\NotFoundHttpException', null, [
-        'type' => 'about:blank', 'title' => 'Request refused', 'status' => 'unknown', 'detail' => 'scalar', 'instance' => 'scalar',
+        'type' => 'about:blank', 'title' => 'Request refused', 'status' => 'scalar', 'detail' => 'scalar', 'instance' => 'scalar',
     ]],
     'the default arm' => ['RuntimeException', 500, [
         'type' => 'about:blank', 'title' => 'Server Error', 'status' => 500, 'detail' => 'Something went wrong on our side.', 'instance' => 'scalar',
@@ -108,13 +112,17 @@ it('reads the same problem where the helper sends it itself', function (string $
     'RuntimeException',
 ])->group('fixture');
 
-it('reads nothing for an arm whose problem was built where the exception was thrown', function (): void {
-    // The exception carries a problem chosen wherever it was thrown, which no arm here builds, so no body or
-    // status is claimed for it: the handler tier declines and says so.
+it('claims no member or status for an arm whose problem was built where the exception was thrown', function (): void {
+    // The exception carries a problem chosen wherever it was thrown, which no arm here builds: all its own class
+    // says is that it is a problem, so some object sent as one.
     $analysis = rfc9457Callback('problem', 'App\\Exceptions\\Rfc9457\\ProblemException');
 
-    expect($analysis->returns)->toHaveCount(1)
-        ->and($analysis->returns[0]->type)->not->toBeInstanceOf(ClassT::class);
+    expect($analysis->returns)->toHaveCount(1);
+    $type = $analysis->returns[0]->type;
+    assert($type instanceof ClassT);
+    expect($type->typeArgs[0])->toEqual(new MapT(ScalarT::string(), new UnknownT('mixed')))
+        ->and($type->typeArgs[1])->toBeInstanceOf(UnknownT::class)
+        ->and($type->typeArgs[2])->toEqual(new LiteralT('application/problem+json'));
 })->group('fixture');
 
 it('keys the answer on the helper and the problem as well as the callback', function (): void {

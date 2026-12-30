@@ -580,7 +580,7 @@ final class PhpStanTypeEngine implements TypeEngine
             // return, so each arm's answer is one of them even where no parameter is narrowed.
             $expands = $subject !== null || $every;
             if ($expands && $expr instanceof Node\Expr\Match_) {
-                foreach ($this->matchArmSites($expr, $subject, $scope, $body, $probes, $every) as $armSite) {
+                foreach ($this->matchArmSites($expr, $subject, $scope, $body, $probes, $narrowTo, $every) as $armSite) {
                     $sites[] = $armSite;
                 }
 
@@ -824,22 +824,29 @@ final class PhpStanTypeEngine implements TypeEngine
      * A parameter bound to another value before `$positioned` is reached narrows nothing there: what the
      * scope, or an arm's test of it, says is about the value bound since, so the site is open to every type.
      *
+     * `$scope` has not narrowed the parameter at a `match` arm, so there only the guard says which types reach
+     * it, and the arm is read for the class asked about. Its conditions may prove more, which the guard does
+     * not check: `$e->getStatusCode() === 404` beside the class test, for one.
+     *
      * @param  list<list<string>>|null  $guard  null for the guard `$subject`'s type in `$scope` states
      * @param  Probes  $probes
+     * @param  string|null  $armFor  the class a `match` arm is read for
+     * @param  bool|null  $rebound  whether it is bound to another value, where the caller has asked already
      * @return NarrowedSite
      */
-    private function site(?Node\Expr $expr, Node $positioned, Scope $scope, ?Node\Expr $subject, ?array $guard, CallableBody $body, array $probes, bool $every, bool $typesParameter = true): array
+    private function site(?Node\Expr $expr, Node $positioned, Scope $scope, ?Node\Expr $subject, ?array $guard, CallableBody $body, array $probes, bool $every, ?string $armFor = null, ?bool $rebound = null): array
     {
-        $shape = $this->siteShape($expr, $scope);
+        $rebound ??= self::rebound($positioned, $subject, $body);
+        $read = $scope;
+        if ($armFor !== null && $subject !== null && ! $rebound) {
+            $narrowed = $scope->filterByTruthyValue(new Node\Expr\Instanceof_($subject, new Node\Name\FullyQualified($armFor)));
+            $read = $narrowed->getType($subject)->isSuperTypeOf(new ObjectType($armFor))->yes() ? $narrowed : $scope;
+        }
+        $shape = $this->siteShape($expr, $read);
         $param = $subject instanceof Variable && is_string($subject->name) ? $subject->name : null;
         $held = $every || $param !== null
             ? ParameterUse::heldAt($positioned, array_values(array_unique([...$body->parameters, ...($param === null ? [] : [$param])])), $body->nodes)
             : [];
-        // `$this->{property}` assigned before the site holds something else there, as a rebound parameter does.
-        $rebound = $param !== null
-            ? ! in_array($param, $held, true)
-            : $subject instanceof Node\Expr\PropertyFetch && $subject->name instanceof Node\Identifier
-                && ! ParameterUse::propertyHeldAt($positioned, $subject->name->toString(), $body->nodes);
 
         return [
             'pos' => SourceOrder::of($positioned),
@@ -852,10 +859,19 @@ final class PhpStanTypeEngine implements TypeEngine
             'conditions' => ParameterUse::conditionsAt($scope, $probes['calls'], $held),
             'typeConditions' => ParameterUse::typeConditionsAt($scope, $probes['tests'], $held),
             'reachedWhen' => $every ? ParameterUse::reachedWhen($positioned, $scope, $body->parameters, $body->nodes) : null,
-            'scope' => $typesParameter && ! $rebound ? $scope : null,
+            'scope' => $rebound ? null : $scope,
             'expr' => $expr,
             'foldScope' => $scope,
         ];
+    }
+
+    /** Whether the subject may hold another value where `$at` is reached: a rebound parameter, or `$this->{property}` assigned before. */
+    private static function rebound(Node $at, ?Node\Expr $subject, CallableBody $body): bool
+    {
+        return $subject instanceof Variable && is_string($subject->name)
+            ? ParameterUse::heldAt($at, [$subject->name], $body->nodes) === []
+            : $subject instanceof Node\Expr\PropertyFetch && $subject->name instanceof Node\Identifier
+                && ! ParameterUse::propertyHeldAt($at, $subject->name->toString(), $body->nodes);
     }
 
     /**
@@ -877,23 +893,56 @@ final class PhpStanTypeEngine implements TypeEngine
     }
 
     /**
-     * Expand a `match (true)` body into one site per arm: guard = the `instanceof` classes the arm tests
-     * `$param` against (a `default` arm, or a non-`instanceof` condition, is broad), type = the refined arm
-     * body. Arm order is preserved via source position.
+     * Expand a `match` body into one site per arm: guard = the `instanceof` classes the arm tests `$param`
+     * against (a `default` arm, or a non-`instanceof` condition, is broad), type = the refined arm body. Arm
+     * order is preserved via source position.
+     *
+     * A `match` on the subject's own class compares it whole, so an arm naming only classes the exception
+     * cannot be is never reached. It may be a subclass of the one asked about: `abort(404)` is recorded as the
+     * `HttpException` it declares, and sent as the `NotFoundHttpException` it throws. An arm naming one stays.
      *
      * @param  Probes  $probes
      * @return list<NarrowedSite>
      */
-    private function matchArmSites(Node\Expr\Match_ $match, ?Node\Expr $subject, Scope $scope, CallableBody $body, array $probes, bool $every): array
+    private function matchArmSites(Node\Expr\Match_ $match, ?Node\Expr $subject, Scope $scope, CallableBody $body, array $probes, ?string $narrowTo, bool $every): array
     {
+        $onClass = ! $every && $narrowTo !== null && $subject !== null && self::isClassOf($match->cond, $subject);
+
         $sites = [];
         foreach ($match->arms as $arm) {
             $guard = $arm->conds === null || $subject === null ? [] : $this->armInstanceofGuards($arm->conds, $subject, $scope);
-            // The return's scope, not the arm's: it has not narrowed the parameter, so only the guard speaks.
-            $sites[] = $this->site($arm->body, $arm->body, $scope, $subject, $guard, $body, $probes, $every, typesParameter: false);
+            $rebound = self::rebound($arm->body, $subject, $body);
+            if ($onClass && ! $rebound && $arm->conds !== null) {
+                $named = array_map(static fn (Node\Expr $cond): array => $scope->getType($cond)->getConstantScalarValues(), $arm->conds);
+                foreach (array_filter(array_merge(...$named), is_string(...)) as $class) {
+                    array_map($this->refiner()->touchProject(...), DeclarationFiles::of($class));
+                }
+                if (in_array([$narrowTo], $named, true)) {
+                    $guard = [[$narrowTo]];
+                } elseif (! in_array([], $named, true) && array_filter(array_merge(...$named), static fn (mixed $class): bool => $class === $narrowTo || is_string($class) && is_subclass_of($class, $narrowTo)) === []) {
+                    continue;
+                }
+            }
+            // Reading an arm is the slow part, so one the class cannot reach is not read.
+            if ($narrowTo !== null && ! $rebound && ! NarrowingGuard::satisfiedBy($guard, $narrowTo)) {
+                continue;
+            }
+            $sites[] = $this->site($arm->body, $arm->body, $scope, $subject, $guard, $body, $probes, $every, $narrowTo, $rebound);
         }
 
         return $sites;
+    }
+
+    /** Whether `$expr` is the class of the narrowed subject: `$e::class`, or `get_class($e)`. */
+    private static function isClassOf(Node\Expr $expr, Node\Expr $subject): bool
+    {
+        if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name && $expr->name->toLowerString() === 'get_class') {
+            $argument = $expr->args[0] ?? null;
+
+            return $argument instanceof Node\Arg && self::isSubject($argument->value, $subject);
+        }
+
+        return $expr instanceof Node\Expr\ClassConstFetch && $expr->class instanceof Node\Expr && self::isSubject($expr->class, $subject);
     }
 
     /**
