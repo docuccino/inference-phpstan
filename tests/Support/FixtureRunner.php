@@ -341,10 +341,17 @@ final class FixtureRunner
         string $narrowType = '',
         bool $every = false,
         bool $returnsExceptions = false,
+        bool $exactly = false,
     ): array {
-        $mode = $returnsExceptions ? 'exceptions' : ($every ? 'every' : '');
+        $mode = $returnsExceptions ? 'exceptions' : ($every ? 'every' : ($exactly ? 'exactly' : ''));
 
         return self::invoke('analyze-callable', self::path($relPath), $class, $method, (string) $line, $param, $narrowType, $mode);
+    }
+
+    /** Whether one engine analyses a method once for a class itself and for a class or its subclasses. */
+    public static function sharesExactness(string $relPath, string $class, string $method, string $param, string $narrowType): bool
+    {
+        return self::invoke('analyze-exactness', self::path($relPath), $class, $method, '0', $param, $narrowType)['isShared'] === true;
     }
 
     /**

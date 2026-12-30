@@ -13,10 +13,12 @@ namespace Docuccino\Inference\PhpStan\Throwing;
  */
 final readonly class KnownThrower
 {
+    /** @param  array<int, string>  $byStatus  the statuses thrown as a class of their own */
     private function __construct(
         public string $exceptionFqcn,
         public ?int $fixedStatus,
         public ?int $statusArgIndex,
+        private array $byStatus = [],
     ) {}
 
     public static function withStatus(string $exceptionFqcn, int $status): self
@@ -24,9 +26,16 @@ final readonly class KnownThrower
         return new self($exceptionFqcn, $status, null);
     }
 
-    public static function withStatusFromArg(string $exceptionFqcn, int $argIndex): self
+    /** @param  array<int, string>  $byStatus */
+    public static function withStatusFromArg(string $exceptionFqcn, int $argIndex, array $byStatus = []): self
     {
-        return new self($exceptionFqcn, null, $argIndex);
+        return new self($exceptionFqcn, null, $argIndex, $byStatus);
+    }
+
+    /** The class it really throws at a status, or `$exceptionFqcn` where the status is not read. */
+    public function thrownAt(?int $status): string
+    {
+        return $status === null ? $this->exceptionFqcn : $this->byStatus[$status] ?? $this->exceptionFqcn;
     }
 
     public function foldsStatusFromArgument(): bool

@@ -68,7 +68,7 @@ it('documents what a helper function refuses or answers with', function (string 
     expect(functionHelperFacts(functionHelperActions()[$method]))->toBe(['throws' => $throws, 'returns' => $returns]);
 })->with([
     'a global function, an HttpException' => ['globalHttp', ['HttpException@409'], ['200']],
-    'a global function, abort()' => ['globalAbort', ['HttpException@404'], ['200']],
+    'a global function, abort()' => ['globalAbort', ['NotFoundHttpException@404'], ['200']],
     'a global function, a status written at the throw' => ['globalCustom', ['ExportLockedException@423'], ['200']],
     'a global function, a ValidationException' => ['globalValidation', ['ValidationException@422'], ['200']],
     // A response thrown for the framework to send is the response the request is answered with.

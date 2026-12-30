@@ -23,7 +23,7 @@ it('surfaces exactly the expected API errors', function (string $method, array $
 
     expect(reportedThrows($method))->toBe($expected);
 })->with([
-    'abort + abort_if, both statuses folded' => ['abortAction', ['HttpException@403', 'HttpException@404']],
+    'abort + abort_if, both statuses folded' => ['abortAction', ['HttpException@403', 'NotFoundHttpException@404']],
     // The same two calls with the status named rather than counted. PHPStan hands throw points the
     // NORMALIZED call, so a named argument already sits in the position the registry indexes — pinned
     // here because the day that stops being true, both statuses vanish without a word.

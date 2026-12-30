@@ -92,6 +92,9 @@ final class PhpStanTypeEngine implements TypeEngine
      */
     private array $callableMemo = [];
 
+    /** Whether the callable being analysed answers a class otherwise than its subclasses. */
+    private bool $exactnessMatters = false;
+
     /**
      * Built once per engine so its per-callee memo is reused across routes; lazily, so an engine that
      * never harvests a bare-response return never builds it.
@@ -163,7 +166,7 @@ final class PhpStanTypeEngine implements TypeEngine
     /** A ref's label, relativised — {@see $labels}. Never the memo key, which stays the raw identity. */
     private function label(ActionRef|CallableRef $ref): string
     {
-        return $this->labels->relative($ref->symbol());
+        return $this->labels->relative(($ref instanceof CallableRef ? $ref->exactly(false) : $ref)->symbol());
     }
 
     public function analyzeAction(ActionRef $action): ActionAnalysis
@@ -409,9 +412,21 @@ final class PhpStanTypeEngine implements TypeEngine
 
     public function analyzeCallable(CallableRef $callable): ActionAnalysis
     {
-        return $this->callableMemo[$callable->symbol()] ??= $this->analyzeCallableUncached($callable);
+        $known = $this->callableMemo[$callable->symbol()] ?? null;
+        if ($known !== null) {
+            return $known;
+        }
+
+        $this->exactnessMatters = false;
+        $analysis = $this->analyzeCallableUncached($callable);
+        if (! $this->exactnessMatters) {
+            $this->callableMemo[$callable->exactly(! $callable->narrowsExactly)->symbol()] = $analysis;
+        }
+
+        return $this->callableMemo[$callable->symbol()] = $analysis;
     }
 
+    /** @phpstan-impure */
     private function analyzeCallableUncached(CallableRef $callable): ActionAnalysis
     {
         try {
@@ -580,7 +595,7 @@ final class PhpStanTypeEngine implements TypeEngine
             // return, so each arm's answer is one of them even where no parameter is narrowed.
             $expands = $subject !== null || $every;
             if ($expands && $expr instanceof Node\Expr\Match_) {
-                foreach ($this->matchArmSites($expr, $subject, $scope, $body, $probes, $narrowTo, $every) as $armSite) {
+                foreach ($this->matchArmSites($expr, $subject, $scope, $body, $probes, $callable, $every) as $armSite) {
                     $sites[] = $armSite;
                 }
 
@@ -606,7 +621,7 @@ final class PhpStanTypeEngine implements TypeEngine
         $forwardedFiles = [];
         if (! $every && $subject instanceof Variable) {
             foreach ($sites as $index => $site) {
-                $forwarded = $this->forwarded($site, $subject, $narrowTo, $body);
+                $forwarded = $this->forwarded($site, $subject, $narrowTo, $body, $callable->narrowsExactly);
                 if ($forwarded !== null) {
                     $sites[$index] = $forwarded['site'];
                     $forwardedDiagnostics = [...$forwardedDiagnostics, ...$forwarded['diagnostics']];
@@ -666,7 +681,7 @@ final class PhpStanTypeEngine implements TypeEngine
      * @param  NarrowedSite  $site
      * @return array{site: NarrowedSite, diagnostics: list<Diagnostic>, files: list<string>}|null
      */
-    private function forwarded(array $site, Variable $subject, string $narrowTo, CallableBody $body): ?array
+    private function forwarded(array $site, Variable $subject, string $narrowTo, CallableBody $body, bool $isExact): ?array
     {
         $expr = $site['expr'];
         $scope = $site['foldScope'];
@@ -695,7 +710,7 @@ final class PhpStanTypeEngine implements TypeEngine
 
         $this->forwarding[] = $callee->key();
         try {
-            $inner = $this->harvestNarrowed($calleeBody, new CallableRef($callee->file, $callee->class, $callee->method, narrowParameter: $parameter, narrowType: $narrowTo));
+            $inner = $this->harvestNarrowed($calleeBody, new CallableRef($callee->file, $callee->class, $callee->method, narrowParameter: $parameter, narrowType: $narrowTo, narrowsExactly: $isExact));
         } finally {
             array_pop($this->forwarding);
         }
@@ -898,14 +913,14 @@ final class PhpStanTypeEngine implements TypeEngine
      * order is preserved via source position.
      *
      * A `match` on the subject's own class compares it whole, so an arm naming only classes the exception
-     * cannot be is never reached. It may be a subclass of the one asked about: `abort(404)` is recorded as the
-     * `HttpException` it declares, and sent as the `NotFoundHttpException` it throws. An arm naming one stays.
+     * cannot be is never reached. One naming a subclass may be, unless the class is exact.
      *
      * @param  Probes  $probes
      * @return list<NarrowedSite>
      */
-    private function matchArmSites(Node\Expr\Match_ $match, ?Node\Expr $subject, Scope $scope, CallableBody $body, array $probes, ?string $narrowTo, bool $every): array
+    private function matchArmSites(Node\Expr\Match_ $match, ?Node\Expr $subject, Scope $scope, CallableBody $body, array $probes, CallableRef $callable, bool $every): array
     {
+        $narrowTo = $callable->narrowType;
         $onClass = ! $every && $narrowTo !== null && $subject !== null && self::isClassOf($match->cond, $subject);
 
         $sites = [];
@@ -914,12 +929,9 @@ final class PhpStanTypeEngine implements TypeEngine
             $rebound = self::rebound($arm->body, $subject, $body);
             if ($onClass && ! $rebound && $arm->conds !== null) {
                 $named = array_map(static fn (Node\Expr $cond): array => $scope->getType($cond)->getConstantScalarValues(), $arm->conds);
-                foreach (array_filter(array_merge(...$named), is_string(...)) as $class) {
-                    array_map($this->refiner()->touchProject(...), DeclarationFiles::of($class));
-                }
                 if (in_array([$narrowTo], $named, true)) {
                     $guard = [[$narrowTo]];
-                } elseif (! in_array([], $named, true) && array_filter(array_merge(...$named), static fn (mixed $class): bool => $class === $narrowTo || is_string($class) && is_subclass_of($class, $narrowTo)) === []) {
+                } elseif (! in_array([], $named, true) && ! in_array($narrowTo, array_merge(...$named), true) && ! $this->mayBeSubclass(array_merge(...$named), $callable)) {
                     continue;
                 }
             }
@@ -931,6 +943,24 @@ final class PhpStanTypeEngine implements TypeEngine
         }
 
         return $sites;
+    }
+
+    /**
+     * Whether an arm for `$classes` may answer what is thrown as a subclass of the class asked about.
+     *
+     * @param  list<mixed>  $classes
+     */
+    private function mayBeSubclass(array $classes, CallableRef $callable): bool
+    {
+        $isNamed = false;
+        foreach (array_filter($classes, is_string(...)) as $class) {
+            // What it extends decides this, so a file on the way to its parent is read.
+            array_map($this->refiner()->touchProject(...), DeclarationFiles::of($class));
+            $isNamed = $isNamed || is_subclass_of($class, (string) $callable->narrowType);
+        }
+        $this->exactnessMatters = $this->exactnessMatters || $isNamed;
+
+        return $isNamed && ! $callable->narrowsExactly;
     }
 
     /** Whether `$expr` is the class of the narrowed subject: `$e::class`, or `get_class($e)`. */

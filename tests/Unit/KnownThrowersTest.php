@@ -6,6 +6,9 @@ namespace Docuccino\Inference\PhpStan\Tests\Unit;
 
 use Docuccino\Inference\PhpStan\Throwing\KnownThrower;
 use Docuccino\Inference\PhpStan\Throwing\KnownThrowers;
+use Illuminate\Foundation\Application;
+use ReflectionClass;
+use Throwable;
 
 /**
  * The status table is single-sourced on the registry: `statusForExceptionFqcn()`
@@ -44,6 +47,23 @@ it('registers every default function thrower with its exception and status sourc
     'abort_if' => ['abort_if', KnownThrowers::HTTP_EXCEPTION, null, 1],
     'abort_unless' => ['abort_unless', KnownThrowers::HTTP_EXCEPTION, null, 1],
 ]);
+
+it('names the class Laravel throws at a status', function (string $name): void {
+    $thrower = KnownThrowers::default()->forFunction($name);
+
+    $application = (new ReflectionClass(Application::class))->newInstanceWithoutConstructor();
+
+    // `Application::abort()` gives a 404 a class of its own and every other status the base.
+    foreach ([404, 403, 500] as $status) {
+        try {
+            $application->abort($status);
+        } catch (Throwable $thrown) {
+            expect($thrower?->thrownAt($status))->toBe($thrown::class);
+        }
+    }
+
+    expect($thrower?->thrownAt(null))->toBe(KnownThrowers::HTTP_EXCEPTION);
+})->with(['abort', 'abort_if', 'abort_unless']);
 
 it('registers every default method thrower with its exception and fixed status', function (
     string $name,

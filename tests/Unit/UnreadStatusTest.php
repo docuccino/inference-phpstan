@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Docuccino\Inference\PhpStan\Tests\Unit;
 
 use Docuccino\Core\Inference\SourceLocation;
+use Docuccino\Core\Inference\ThrowConfidence;
+use Docuccino\Core\Inference\ThrowDisposition;
+use Docuccino\Core\Inference\ThrownException;
 use Docuccino\Inference\PhpStan\Tests\Support\MissingStatusProducers;
 use Docuccino\Inference\PhpStan\Throwing\ThrowAnalyzer;
 use Docuccino\Inference\PhpStan\Throwing\UnreadStatus;
@@ -14,8 +17,20 @@ use PhpParser\NodeFinder;
 use PhpParser\ParserFactory;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use ReflectionClass;
 use ReflectionMethod;
 use SplFileInfo;
+
+it('calls a class exact only where every site that throws it does', function (): void {
+    $analyzer = (new ReflectionClass(ThrowAnalyzer::class))->newInstanceWithoutConstructor();
+    $throw = static fn (ThrowConfidence $confidence, bool $isExact): ThrownException => new ThrownException('App\\Gone', 410, [], $confidence, ThrowDisposition::Signal, isExactClass: $isExact);
+    $sites = [$throw(ThrowConfidence::Certain, true), $throw(ThrowConfidence::Declared, false)];
+
+    // The declared one may be a subclass, whichever site is met first.
+    expect($analyzer->deduped($sites))->toEqual([$throw(ThrowConfidence::Certain, false)])
+        ->and($analyzer->deduped(array_reverse($sites)))->toEqual([$throw(ThrowConfidence::Certain, false)])
+        ->and($analyzer->deduped([$sites[0], $sites[0]]))->toEqual([$sites[0]]);
+});
 
 /**
  * The pairing that keeps "the document published an unplaced status" and "the build had something to
@@ -240,6 +255,7 @@ it('produces a missing status in one place only, and files a reason there', func
     // nothing recorded. Intermediate: its `null` says one read did not fold, and a terminal method
     // decides what that means — so it may write one, and may never be a status on its own.
     $rows = [
+        'abortStatuses' => 'intermediate',
         'atThrowSite' => 'intermediate',
         'foldStatusArg' => 'intermediate',
         'httpStatus' => 'terminal',

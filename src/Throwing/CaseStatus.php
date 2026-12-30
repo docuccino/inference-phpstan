@@ -107,6 +107,15 @@ final class CaseStatus
         return count($statuses) > 1;
     }
 
+    /** Whether `$expr` is a read on cases the code itself names, and not a docblock beside it. */
+    public static function isWritten(Node\Expr $expr, Scope $scope): bool
+    {
+        $case = self::caseRead($expr)[0] ?? null;
+        $cases = $case === null ? [] : $scope->getNativeType($case)->getEnumCases();
+
+        return $case !== null && $cases !== [] && count($cases) === count($scope->getType($case)->getEnumCases());
+    }
+
     /**
      * The one status every case `$type` may be reads to through `$read`.
      *

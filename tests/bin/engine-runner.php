@@ -20,7 +20,7 @@ declare(strict_types=1);
  *   php engine-runner.php analyze-many              <controllerFile> <class> <method,method,…>
  *   php engine-runner.php analyze-many-narrow       <controllerFile> <class> <method,method,…>
  *   php engine-runner.php analyze-forked            <ignored>        <class[,class…]> <ignored>
- *   php engine-runner.php analyze-callable          <file> <class> <method> <line> <narrowParam|$this->property> <narrowType> [every|exceptions]
+ *   php engine-runner.php analyze-callable          <file> <class> <method> <line> <narrowParam|$this->property> <narrowType> [every|exceptions|exactly]
  *   php engine-runner.php refine-pair               <fileBudget> <traceDepth> <file1> <class1> <method1> <file2> <class2> <method2>
  *   php engine-runner.php class-metadata            <ignored>        <class>
  *   php engine-runner.php trace-qb                  <controllerFile> <class> <method>
@@ -398,6 +398,12 @@ $result = match ($mode) {
             'closuresAreSeparate' => spl_object_id($fromClosureA) !== spl_object_id($fromClosureB),
         ];
     })(),
+    'analyze-exactness' => (static function () use ($engine, $file, $class, $method, $narrowParam, $narrowType): array {
+        $ref = new CallableRef($file, $class, $method, 0, $narrowParam, $narrowType);
+        $analyses = [$engine->analyzeCallable($ref->exactly()), $engine->analyzeCallable($ref)];
+
+        return ['isShared' => $analyses[0] === $analyses[1]];
+    })(),
     'analyze-callable' => $engine->analyzeCallable(new CallableRef(
         $file,
         $class === '' ? null : $class,
@@ -408,6 +414,7 @@ $result = match ($mode) {
         $narrowToEvery,
         $returnsExceptions,
         $narrowProperty,
+        ($argv[8] ?? '') === 'exactly',
     ))->toArray(),
     // Two callables through one engine (shared per-callee memo) under the tiny bounds: the determinism
     // guard for the refiner's "only serve a memo entry a caller could have earned" rule.

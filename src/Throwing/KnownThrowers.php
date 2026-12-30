@@ -21,6 +21,8 @@ final class KnownThrowers
 {
     public const HTTP_EXCEPTION = 'Symfony\\Component\\HttpKernel\\Exception\\HttpException';
 
+    public const NOT_FOUND_EXCEPTION = 'Symfony\\Component\\HttpKernel\\Exception\\NotFoundHttpException';
+
     public const AUTHORIZATION_EXCEPTION = 'Illuminate\\Auth\\Access\\AuthorizationException';
 
     public const MODEL_NOT_FOUND_EXCEPTION = 'Illuminate\\Database\\Eloquent\\ModelNotFoundException';
@@ -38,11 +40,14 @@ final class KnownThrowers
 
     public static function default(): self
     {
+        // Laravel's `Application::abort()` builds a 404 as a class of its own, and any other status as the base.
+        $aborts = [404 => self::NOT_FOUND_EXCEPTION];
+
         return new self(
             functions: [
-                'abort' => KnownThrower::withStatusFromArg(self::HTTP_EXCEPTION, 0),
-                'abort_if' => KnownThrower::withStatusFromArg(self::HTTP_EXCEPTION, 1),
-                'abort_unless' => KnownThrower::withStatusFromArg(self::HTTP_EXCEPTION, 1),
+                'abort' => KnownThrower::withStatusFromArg(self::HTTP_EXCEPTION, 0, $aborts),
+                'abort_if' => KnownThrower::withStatusFromArg(self::HTTP_EXCEPTION, 1, $aborts),
+                'abort_unless' => KnownThrower::withStatusFromArg(self::HTTP_EXCEPTION, 1, $aborts),
             ],
             methods: [
                 'authorize' => KnownThrower::withStatus(self::AUTHORIZATION_EXCEPTION, 403),

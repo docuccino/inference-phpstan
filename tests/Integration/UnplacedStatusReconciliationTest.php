@@ -55,8 +55,8 @@ beforeEach(function (): void {
 });
 
 /**
- * The silent throws, by exception class, with the reason no notice is owed. The one entry is Symfony's
- * own: it forwards no status slot a construction could fill, and the number it pins is written in a
+ * The silent throws, by exception class, with the reason no notice is owed. Both are Symfony's own. An
+ * `HttpException` a service makes is thrown as a value, with no status at the `throw`. The conflict forwards no status slot a construction could fill, and the number it pins is written in a
  * `vendor/` constructor whose body PHPStan strips, so nothing the reader could edit would have made it
  * readable. The document does not lie about it — the framework table classifies the class at the 409 it
  * pins — but that is the adapter's knowledge, not a reading, so the analyser's silence is what this
@@ -68,6 +68,7 @@ function unactionableUnplacedThrows(): array
 {
     return [
         'Symfony\\Component\\HttpKernel\\Exception\\ConflictHttpException' => 'declared in vendor/, so the status it sets was never read and the edit that would state it is not the reader’s to make',
+        'Symfony\\Component\\HttpKernel\\Exception\\HttpException' => 'declared in vendor/ and thrown as a value of that type, so no code of the reader’s states a status where it is thrown',
     ];
 }
 

@@ -73,8 +73,8 @@ it('documents what a never guard throws, as its void twin does', function (strin
 })->with([
     'an HttpException, private' => ['neverHelperHttp', ['HttpException@409']],
     'an HttpException, static' => ['neverStaticHelperHttp', ['HttpException@409']],
-    'abort(), private' => ['neverHelperAbort', ['HttpException@404']],
-    'abort(), static' => ['neverStaticHelperAbort', ['HttpException@404']],
+    'abort(), private' => ['neverHelperAbort', ['NotFoundHttpException@404']],
+    'abort(), static' => ['neverStaticHelperAbort', ['NotFoundHttpException@404']],
     'a status written at the throw, private' => ['neverHelperCustom', ['ExportLockedException@423']],
     'a status written at the throw, static' => ['neverStaticHelperCustom', ['ExportLockedException@423']],
     'a ValidationException, private' => ['neverHelperValidation', ['ValidationException@422']],
@@ -122,11 +122,11 @@ it('documents what a never guard written outside the controller refuses with', f
     'a trait method' => ['traitNeverCustom', ['ExportLockedException@423'], []],
     'an injected service' => ['serviceNeverCustom', ['ExportLockedException@423'], []],
     'the form request' => ['formRequestNever', ['ExportLockedException@423'], []],
-    'a trait method, abort()' => ['traitNeverAbort', ['HttpException@404'], []],
+    'a trait method, abort()' => ['traitNeverAbort', ['NotFoundHttpException@404'], []],
     'an injected service, a ValidationException' => ['serviceNeverValidation', ['ValidationException@422'], []],
     // A function's body runs at the call as a method's does, so it refuses with what that body throws.
     'a function' => ['functionNeverCustom', ['ExportLockedException@423'], []],
-    'a function, abort()' => ['functionNeverAbort', ['HttpException@404'], []],
+    'a function, abort()' => ['functionNeverAbort', ['NotFoundHttpException@404'], []],
     // A response thrown for the framework to send is the response the request is answered with.
     'a carried response, private' => ['privateNeverCarried', [], ['429']],
     'a carried response, static' => ['staticNeverCarried', [], ['429']],

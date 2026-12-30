@@ -78,13 +78,12 @@ it('invents no status it cannot read', function (string $method): void {
         ->and($status)->not->toBeInstanceOf(UnionT::class);
 })->with(['requested', 'requestedJson'])->group('fixture');
 
-it('degrades a thrown status chosen between constants to no status, with a notice', function (): void {
-    // The throw side carries one status per exception, so `abort($gone ? 410 : 404)` states no single one.
-    // It is left unclaimed and said so — true, and vaguer than the two codes the call names.
+it('reads a thrown status chosen between constants as a throw at each', function (): void {
+    // Laravel builds one exception a request, at the code that request picked, so `abort($gone ? 410 : 404)`
+    // sends a 410 or a 404 and nothing else. Neither is unread, so there is nothing to report.
     $analysis = statusChoiceAnalyses()['refused'];
     $codes = array_map(static fn (array $d): string => (string) $d['code'], $analysis['diagnostics']);
 
-    expect($analysis['throws'][0])->toHaveKey('httpStatusHint')
-        ->and($analysis['throws'][0]['httpStatusHint'])->toBeNull()
-        ->and($codes)->toContain('inference.http-exception-status-unread');
+    expect(array_column($analysis['throws'], 'httpStatusHint'))->toBe([404, 410])
+        ->and($codes)->not->toContain('inference.http-exception-status-unread');
 })->group('fixture');

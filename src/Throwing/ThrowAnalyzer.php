@@ -224,7 +224,7 @@ final class ThrowAnalyzer
             $responses = $this->carriesResponse($reflection->getName(), $thrown, $scope, $frame) ? array_slice($this->carried, $before) : [null];
             foreach ($statuses as $status) {
                 foreach ($responses as $response) {
-                    $results[] = new ThrownException($reflection->getName(), $status, [$frame], ThrowConfidence::Certain, ThrowDisposition::Signal, $response);
+                    $results[] = new ThrownException($reflection->getName(), $status, [$frame], ThrowConfidence::Certain, ThrowDisposition::Signal, $response, self::builds($expr));
                 }
             }
         }
@@ -555,19 +555,12 @@ final class ThrowAnalyzer
         }
 
         $thrower = $this->knownThrowers->forFunction($calleeName);
-        $status = null;
-        if ($thrower !== null) {
-            // A function thrower either folds its status from an argument (`abort($status)`) or carries a
-            // fixed one — never assume arg 0 (`abort_if` puts it at arg 1).
-            $status = $thrower->foldsStatusFromArgument()
-                ? $this->foldStatusArg($node, $scope, $thrower->statusArgIndex)
-                : $thrower->fixedStatus;
-        } else {
-            $thrower = $this->knownThrowers->forMethod($calleeName);
-            if ($thrower !== null) {
-                $status = $thrower->fixedStatus;
-            }
-        }
+        // A function thrower either folds its status from an argument (`abort($status)`) or carries a
+        // fixed one — never assume arg 0 (`abort_if` puts it at arg 1).
+        [$statuses, $isExact] = $thrower !== null && $thrower->foldsStatusFromArgument()
+            ? $this->abortStatuses($node, $scope, $thrower->statusArgIndex)
+            : [null, false];
+        $thrower ??= $this->knownThrowers->forMethod($calleeName);
 
         if ($thrower === null || $this->readsCalleeBody($callee)) {
             return null;
@@ -587,31 +580,73 @@ final class ThrowAnalyzer
             return [];
         }
 
-        if ($this->isCaught($thrower->exceptionFqcn, $caught)) {
-            return [];
-        }
-
-        // The registry answers null for one entry shape only — one that folds its status from an argument
-        // ({@see KnownThrower}'s two constructors leave a fixed-status entry nothing to fail at) — so that
-        // fold is the reason, and the file the fold READ is what says whether anyone can act on it — the
-        // exception here is always the framework's own, so the class says nothing about who can.
-        $read = $status ?? $this->unread(
-            $thrower->exceptionFqcn,
-            UnreadStatusReason::DynamicArgument,
-            $frame->location,
-            $this->appFilter->isProjectFile($scope->getFile()),
-        );
-
         // Certain when PHPStan corroborated the same concrete type; likely when we rescued a bare-Throwable.
         $corroborated = $explicit && in_array($thrower->exceptionFqcn, $type->getObjectClassNames(), true);
 
-        return [new ThrownException(
-            $thrower->exceptionFqcn,
-            $read,
-            [...$priorChain, $frame],
-            $corroborated ? ThrowConfidence::Certain : ThrowConfidence::Likely,
-            ThrowDisposition::Signal,
-        )];
+        $results = [];
+        foreach ($statuses ?? [$thrower->fixedStatus] as $status) {
+            $thrown = $isExact ? $thrower->thrownAt($status) : $thrower->exceptionFqcn;
+            if ($this->isCaught($thrown, $caught)) {
+                continue;
+            }
+
+            // The registry answers null for one entry shape only — one that folds its status from an argument
+            // ({@see KnownThrower}'s two constructors leave a fixed-status entry nothing to fail at) — so that
+            // fold is the reason, and the file the fold READ is what says whether anyone can act on it — the
+            // exception here is always the framework's own, so the class says nothing about who can.
+            $read = $status ?? $this->unread(
+                $thrower->exceptionFqcn,
+                UnreadStatusReason::DynamicArgument,
+                $frame->location,
+                $this->appFilter->isProjectFile($scope->getFile()),
+            );
+
+            $results[] = new ThrownException(
+                $thrown,
+                $read,
+                [...$priorChain, $frame],
+                $corroborated ? ThrowConfidence::Certain : ThrowConfidence::Likely,
+                ThrowDisposition::Signal,
+                isExactClass: $isExact,
+            );
+        }
+
+        return $results;
+    }
+
+    /**
+     * Every status an `abort()` is handed: each code the argument is written as (`$gone ? 404 : 403`, `'404'`,
+     * which PHP takes as the number), or the one it folds to, null where that is unread. Beside them, whether the
+     * code itself says so: the status decides the class thrown, and a docblock's word is not enough for that.
+     *
+     * @return array{non-empty-list<int|null>, bool}
+     */
+    private function abortStatuses(Node $node, Scope $scope, ?int $argIndex): array
+    {
+        $folded = $this->foldStatusArg($node, $scope, $argIndex);
+        $argument = $argIndex !== null && $node instanceof Node\Expr\CallLike && ! $node->isFirstClassCallable()
+            ? ArgumentSlots::of($node->getArgs())->at($argIndex)
+            : null;
+        // Which case a read is of is decided at run time, or by the call a helper is reached by.
+        if ($argument === null || $this->caseStatus->disagrees($argument, $scope)) {
+            return [[$folded], false];
+        }
+
+        $statuses = [];
+        $written = $scope->getNativeType($argument);
+        foreach ($written->isConstantScalarValue()->yes() ? $written->getConstantScalarValues() : [] as $code) {
+            $code = is_string($code) && ctype_digit($code) ? (int) $code : $code;
+            $code = is_int($code) ? HttpStatusCode::folded($code) : null;
+            if ($code === null) {
+                return [[$folded], false];
+            }
+            $statuses[$code] = $code;
+        }
+        ksort($statuses);
+
+        return $statuses === []
+            ? [[$folded], $folded !== null && CaseStatus::isWritten($argument, $scope)]
+            : [array_values($statuses), true];
     }
 
     /**
@@ -762,6 +797,7 @@ final class ThrowAnalyzer
                     [...$priorChain, $frame],
                     $isLiteral || in_array($class, $certain, true) ? ThrowConfidence::Certain : ThrowConfidence::Declared,
                     ThrowSignal::disposition($isLiteral, $calleeIsApplication, $fellBack, $fellBack && ($asserted || $this->signalsDefect($class))),
+                    isExactClass: $node instanceof Node\Expr\Throw_ && self::builds($node->expr),
                 );
             }
         }
@@ -1061,6 +1097,10 @@ final class ThrowAnalyzer
             ) {
                 $byIdentity[$key] = $throw;
             }
+            // Of its class itself only where every site that throws it says so.
+            if ($kept !== null && $kept->isExactClass !== $throw->isExactClass) {
+                $byIdentity[$key] = $byIdentity[$key]->exactly(false);
+            }
         }
 
         $list = array_values($byIdentity);
@@ -1070,6 +1110,12 @@ final class ThrowAnalyzer
         });
 
         return $list;
+    }
+
+    /** Whether `$expr` is a `new` of a class it names, so no subclass can be what it makes. */
+    private static function builds(Node\Expr $expr): bool
+    {
+        return $expr instanceof Node\Expr\New_ && $expr->class instanceof Node\Name && $expr->class->toLowerString() !== 'static';
     }
 
     private function frame(string $selfLabel, Scope $scope, Node $node): Frame
