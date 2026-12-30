@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Docuccino\Core\Inference\ActionAnalysis;
 use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\LiteralT;
+use Docuccino\Core\Inference\DType\PayloadStatusT;
 use Docuccino\Inference\PhpStan\Tests\Support\FixtureRunner;
 
 /**
@@ -61,7 +62,9 @@ it('recovers the Data class a response body is rendered from', function (string 
     $shape = dataProblemShape($narrowType);
 
     expect($shape['payload'])->toBeInstanceOf(ClassT::class)
-        ->and($shape['payload']->fqcn)->toBe('App\\Data\\ProblemDocumentData');
+        ->and($shape['payload']->fqcn)->toBe('App\\Data\\ProblemDocumentData')
+        // Sent by its own `toResponse()`, so in its own envelope, which a reader is told by its status.
+        ->and($shape['status'])->toEqual(new PayloadStatusT);
 })->with([
     'a two-hop arm through a private branch method' => ['Symfony\\Component\\HttpKernel\\Exception\\NotFoundHttpException'],
     'a two-hop arm for a different status' => ['Symfony\\Component\\HttpKernel\\Exception\\AccessDeniedHttpException'],

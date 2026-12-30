@@ -1448,8 +1448,11 @@ final class ResponseShapeRefiner
         // No member map to read back: this reads a PHPStan type, and the map is written past the last
         // `@template` the stub declares, so only our own descent ever carries one. A payload deciding its
         // own status ({@see RefinedResponse::renderedBy()}) keeps that through a chain unless the chain
-        // states a status of its own.
-        return new RefinedResponse($payload, $status, null, $contentType, statusOfPayload: $payload !== null && $statusArg instanceof PayloadStatusT);
+        // states a status of its own. An object beside no status at all is one too: `json()` always states
+        // the status it encodes at, and a Data object's `toResponse()` has none to state.
+        $rendered = $statusArg instanceof PayloadStatusT || ($statusArg === null && $payload instanceof ClassT);
+
+        return new RefinedResponse($payload, $status, null, $contentType, statusOfPayload: $payload !== null && $rendered);
     }
 
     /**

@@ -7,6 +7,7 @@ namespace Docuccino\Inference\PhpStan\Analysis;
 use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\LiteralT;
 use Docuccino\Core\Inference\DType\NullT;
+use Docuccino\Core\Inference\DType\PayloadStatusT;
 use Docuccino\Inference\PhpStan\Extensions\VendorConcern;
 use Docuccino\Inference\PhpStan\Throwing\ConstantSource;
 use PhpParser\Node;
@@ -65,7 +66,7 @@ final class ReturnedWrap
                 $status = self::status($call, $scope, $read);
 
                 return $status !== null && VendorConcern::provides($class, self::RESPONSABLE, self::STATUS) && VendorConcern::provides($class, self::RESPONSABLE, 'calculateResponseStatus')
-                    ? new ClassT(ResponseShapeRefiner::CANONICAL_RESPONSE, [$wrapped, $status])
+                    ? new ClassT(ResponseShapeRefiner::CANONICAL_RESPONSE, [$wrapped, $status, new PayloadStatusT])
                     : $wrapped;
             }
 

@@ -148,7 +148,7 @@ final readonly class RefinedResponse
      */
     public function withUnreadStatus(): self
     {
-        return new self($this->payload, null, null, $this->contentType, $this->delegates, $this->payloadParamProvenance, $this->payloadMembers, $this->component, statusUnread: true, transport: $this->transport);
+        return new self($this->payload, null, null, $this->contentType, $this->delegates, $this->payloadParamProvenance, $this->payloadMembers, $this->component, $this->statusOfPayload, statusUnread: true, transport: $this->transport);
     }
 
     /**
@@ -349,9 +349,11 @@ final readonly class RefinedResponse
 
         // The payload deciding its own status is a status that is KNOWN — the payload's — so it says so
         // rather than leaving the slot unknown ({@see PayloadStatusT}).
+        $rendersItself = $this->statusOfPayload && $this->payload !== null;
+        $decides = $rendersItself && $this->status === null && ! $this->statusUnread;
         $args = [
             $this->payload ?? new UnknownT('payload not folded'),
-            $this->status ?? ($this->statusOfPayload && $this->payload !== null ? new PayloadStatusT : new UnknownT('status not folded')),
+            $decides ? new PayloadStatusT : $this->status ?? new UnknownT('status not folded'),
         ];
         if ($this->contentType !== null) {
             $args[] = new LiteralT($this->contentType);
@@ -360,6 +362,9 @@ final readonly class RefinedResponse
         }
         if ($this->payloadMembers !== null) {
             $args[] = $this->payloadMembers;
+        }
+        if ($rendersItself && ! $decides) {
+            $args[] = new PayloadStatusT;
         }
 
         return new ClassT($this->transport ?? $fqcn, $args);

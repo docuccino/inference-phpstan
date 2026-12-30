@@ -93,6 +93,8 @@ it('lays a stated status over the rendered resource', function (): void {
     expect($type)->toEqual(new ClassT('Illuminate\\Http\\JsonResponse', [
         new ClassT('App\\Http\\Resources\\UserResource'),
         new LiteralT(201),
+        // Still the resource rendering itself, envelope and all, which `response()->json($resource, 201)` is not.
+        new PayloadStatusT,
     ]));
 })->group('fixture');
 
@@ -138,6 +140,7 @@ it('lays a status the override states over the framework rendering it hands back
     expect(renderedResourceType('acceptedOverride'))->toEqual(new ClassT('Illuminate\\Http\\JsonResponse', [
         new ClassT('App\\Http\\Resources\\AcceptedResource'),
         new LiteralT(202),
+        new PayloadStatusT,
     ]));
 })->group('fixture');
 

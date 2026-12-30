@@ -400,14 +400,15 @@ it('leaves the status of a self-rendering payload to the payload until something
     // A PayloadStatusT is the claim "place it as the bare object": a resource's created-model 201 and a
     // Data class's calculateResponseStatus() still apply. The status is KNOWN — it is the payload's — so a
     // media type stamped on it later changes nothing about it, and an UnknownT would claim less than is
-    // known. A stated status (the chain's setStatusCode) is the one the server sends.
+    // known. A stated status (the chain's setStatusCode) is the one the server sends, and the claim follows it: the
+    // resource is still sent in its own envelope, which `response()->json($resource, 201)` is not.
     expect($r->toClassT(ResponseShapeRefiner::CANONICAL_RESPONSE)?->typeArgs)->toEqual($expected);
 })->with(function (): array {
     $resource = new ClassT('App\\Http\\Resources\\WidgetResource');
 
     return [
         'rendered' => [RefinedResponse::renderedBy($resource), [$resource, new PayloadStatusT]],
-        'rendered, then stamped' => [RefinedResponse::renderedBy($resource)->withBoundStatus(new LiteralT(201)), [$resource, new LiteralT(201)]],
+        'rendered, then stamped' => [RefinedResponse::renderedBy($resource)->withBoundStatus(new LiteralT(201)), [$resource, new LiteralT(201), new PayloadStatusT]],
         'rendered, then relabelled' => [RefinedResponse::renderedBy($resource)->withContentType('application/vnd.api+json'), [$resource, new PayloadStatusT, new LiteralT('application/vnd.api+json')]],
         'a payload whose status did not fold' => [new RefinedResponse($resource), [$resource, new UnknownT('status not folded')]],
     ];
@@ -425,8 +426,8 @@ it('claims no status where the code replaced one it could not read', function ()
         ->and($bare->toClassT(ResponseShapeRefiner::CANONICAL_RESPONSE)?->typeArgs)->toEqual([new UnknownT('payload not folded'), new UnknownT('status not folded')])
         // A later link stating a code settles it again.
         ->and($read->withBoundStatus(new LiteralT(503))->statusUnread)->toBeFalse()
-        // The payload's own status cannot stand either: the code replaced it.
-        ->and(RefinedResponse::renderedBy(new ClassT('App\\Http\\Resources\\WidgetResource'))->withUnreadStatus()->toClassT(ResponseShapeRefiner::CANONICAL_RESPONSE)?->typeArgs)->toHaveCount(2);
+        // The payload's own status cannot stand either: the code replaced it, and only its rendering is left.
+        ->and(array_slice(RefinedResponse::renderedBy(new ClassT('App\\Http\\Resources\\WidgetResource'))->withUnreadStatus()->toClassT(ResponseShapeRefiner::CANONICAL_RESPONSE)?->typeArgs ?? [], 1))->toEqual([new UnknownT('status not folded'), new PayloadStatusT]);
 });
 
 it('claims no body where something the build cannot read may have rewritten it', function (): void {
