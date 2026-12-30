@@ -951,7 +951,8 @@ final class ResponseShapeRefiner
     /**
      * Fold a file, stream or redirect response ({@see TransportResponseCall}), its status read as the
      * constructor's is. One sent with the signature's own default — a call taking no status, passed none, or
-     * passed that default — is the call the bare class already describes, so null.
+     * passed that default — is the call the bare class already describes, so null; except a redirect, whose
+     * class alone names no status.
      *
      * @param  array{class: string, slots: ArgumentSlots, status: int|null, default: int|null}  $call
      * @param  list<string>  $paramNames
@@ -961,11 +962,13 @@ final class ResponseShapeRefiner
         $position = $call['status'];
         $statusArg = $position === null ? null : $call['slots']->at($position);
         if ($statusArg === null && ($position === null || $call['slots']->knows($position))) {
-            return null;
+            return $call['default'] !== null && TransportResponseCall::isRedirect($call['class'])
+                ? RefinedResponse::transported($call['class'], new LiteralT($call['default']), null)
+                : null;
         }
 
         [$status, $statusSource] = $statusArg === null ? [null, null] : $this->resolveStatus($statusArg, $scope, $paramNames);
-        if ($status instanceof LiteralT && $status->value === $call['default']) {
+        if ($status instanceof LiteralT && $status->value === $call['default'] && ! TransportResponseCall::isRedirect($call['class'])) {
             return null;
         }
         $refined = RefinedResponse::transported($call['class'], $status, $statusSource);
@@ -979,8 +982,8 @@ final class ResponseShapeRefiner
      * its constructors hand the framework's ({@see SubclassStatus}) — fixed by the class, or a parameter of
      * its own constructor filled here, as a `throw new` fills an exception's — and, for a JSON or plain
      * response, the body and media type they hand it ({@see ParentArgument}). A class that states nothing
-     * this can read is left the bare class it is typed as, and so is a file, stream or redirect sent with its
-     * root's default.
+     * this can read is left the bare class it is typed as, and so is a file or stream sent with its root's
+     * default.
      *
      * @param  list<string>  $paramNames  the current function's parameter names
      */
@@ -989,6 +992,11 @@ final class ResponseShapeRefiner
         $root = $this->subclasses->root($class) ?? $class;
         foreach ($this->subclasses->filesFor($class) as $file) {
             $this->touchProject($file);
+        }
+
+        // The bare class says "some redirect", which stays true whatever its own code sends.
+        if (TransportResponseCall::isRedirect($root) && TransportResponseCall::mayRestate($class, $root)) {
+            return null;
         }
 
         $args = $new->isFirstClassCallable()
@@ -1002,7 +1010,7 @@ final class ResponseShapeRefiner
         [$status, $statusSource] = $stated;
 
         if (self::isTransportFqcn($root)) {
-            if ($status instanceof LiteralT && $status->value === $this->subclasses->rootDefault($root)) {
+            if ($status instanceof LiteralT && $status->value === $this->subclasses->rootDefault($root) && ! TransportResponseCall::isRedirect($root)) {
                 return null;
             }
             $refined = RefinedResponse::transported($class, $status, $statusSource);

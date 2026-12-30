@@ -44,17 +44,32 @@ final class FacadeCall
     /** The class of the object the facade resolves, or null where it resolves none. */
     private static function root(string $facade): ?string
     {
-        $resolve = [$facade, 'getFacadeRoot'];
+        $root = self::made([$facade, 'getFacadeRoot']);
+
+        return $root === null ? null : $root::class;
+    }
+
+    /** The class of the object the application's container hands out for `$binding`, or null where it hands out none. */
+    public static function bound(string $binding): ?string
+    {
+        $made = self::made([self::made(['Illuminate\\Container\\Container', 'getInstance']), 'make'], $binding);
+
+        return $made === null ? null : $made::class;
+    }
+
+    /** @param  array{object|string|null, string}  $resolve */
+    private static function made(array $resolve, string ...$arguments): ?object
+    {
         if (! is_callable($resolve)) {
             return null;
         }
 
         try {
-            $root = $resolve();
+            $made = $resolve(...$arguments);
         } catch (Throwable) {
             return null;
         }
 
-        return is_object($root) ? $root::class : null;
+        return is_object($made) ? $made : null;
     }
 }
