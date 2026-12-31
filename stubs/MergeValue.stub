@@ -1,0 +1,16 @@
+<?php
+
+namespace Illuminate\Http\Resources;
+
+/**
+ * Docuccino stub: make `MergeValue` generic over its merged array shape so `merge()`/`mergeWhen()`
+ * carry the spliced keys through the engine ({@see ToArrayObject} reads `typeArgs[0]`). What each helper gives
+ * is `ConditionalAttributeReturnTypeExtension`'s.
+ *
+ * @template TValue of array<string, mixed>
+ */
+class MergeValue
+{
+    /** @var TValue */
+    public $data;
+}

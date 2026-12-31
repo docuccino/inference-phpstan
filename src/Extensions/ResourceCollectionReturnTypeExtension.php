@@ -10,6 +10,8 @@ use PHPStan\Analyser\Scope;
 use PHPStan\Reflection\MethodReflection;
 use PHPStan\Reflection\ReflectionProvider;
 use PHPStan\Type\DynamicStaticMethodReturnTypeExtension;
+use PHPStan\Type\Generic\GenericObjectType;
+use PHPStan\Type\ObjectType;
 use PHPStan\Type\Type;
 
 /**
@@ -23,6 +25,8 @@ use PHPStan\Type\Type;
 final class ResourceCollectionReturnTypeExtension implements DynamicStaticMethodReturnTypeExtension
 {
     private const JSON_RESOURCE = 'Illuminate\\Http\\Resources\\Json\\JsonResource';
+
+    private const ANONYMOUS_COLLECTION = 'Illuminate\\Http\\Resources\\Json\\AnonymousResourceCollection';
 
     private readonly ConstructedReturn $bodies;
 
@@ -62,8 +66,15 @@ final class ResourceCollectionReturnTypeExtension implements DynamicStaticMethod
 
         $called = $scope->resolveName($methodCall->class);
 
-        return $this->reflectionProvider->hasClass($called)
+        $collection = $this->reflectionProvider->hasClass($called)
             ? ResourceCollectionType::of($this->reflectionProvider->getClass($called), $this->bodies, $this->reflectionProvider)
             : null;
+
+        // Around a relation that may not be loaded, the collection is dropped from the resource holding it.
+        $collected = $methodCall->isFirstClassCallable() ? null : ($methodCall->getArgs()[0] ?? null);
+
+        return $collected !== null && MissingAttribute::mayBe($scope->getType($collected->value))
+            ? MissingAttribute::besides($collection ?? new GenericObjectType(self::ANONYMOUS_COLLECTION, [new ObjectType($called)]))
+            : $collection;
     }
 }

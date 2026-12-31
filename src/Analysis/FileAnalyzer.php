@@ -37,6 +37,7 @@ use Throwable;
  *     arrays: array<string, array<string, Node\Expr\Array_>>,
  *     locals: array<string, array<string, array{Node\Expr, Scope}|null>>,
  *     calls: array<string, Scope>,
+ *     assigned: array<string, Scope>,
  *     branches: array<string, array{Scope, Scope}>,
  *     mentions: array<string, array<string, list<int>>>,
  *     members: array<int, true>,
@@ -236,6 +237,12 @@ final class FileAnalyzer
         return $call->getStartFilePos() < 0 ? null : ($this->harvest($file)['calls'][self::spanKey($call)] ?? null);
     }
 
+    /** The scope the value of a plain `$var = <expr>` is evaluated in, or null where the walk did not reach it. */
+    public function scopeAtAssignment(string $file, Node\Expr\Assign $assign): ?Scope
+    {
+        return $this->harvest($file)['assigned'][self::spanKey($assign)] ?? null;
+    }
+
     /**
      * The scopes the walk evaluated a ternary's `if` and `else` branches in, or null where it did not reach
      * both. The walk's own rather than the return's scope filtered afterwards: a narrowing applied once the
@@ -429,6 +436,8 @@ final class FileAnalyzer
         $locals = [];
         /** @var array<string, Scope> $calls the scope at each call a status read folds an argument of, by span */
         $calls = [];
+        /** @var array<string, Scope> $assigned the scope at each plain assignment of a local, by span */
+        $assigned = [];
         /** @var array<string, true> $opaque scopes where a write named no single local */
         $opaque = [];
         /** @var array<int, array{Node\Expr, Scope}> $evaluated every expression's scope, by object id, until the walk ends */
@@ -444,7 +453,7 @@ final class FileAnalyzer
         /** @var array<int, array{Node\Expr\CallLike, ?Node\Arg, Scope}> $handed offsets of a variable a call is made on with arguments, or handed to */
         $handed = [];
 
-        $this->walks->walk($file, function (Node $node, Scope $scope) use (&$methods, &$functions, &$closures, &$arrows, &$arrays, &$locals, &$calls, &$opaque, &$evaluated, &$ternaries, &$mentions, &$members, &$written, &$handed): void {
+        $this->walks->walk($file, function (Node $node, Scope $scope) use (&$methods, &$functions, &$closures, &$arrows, &$arrays, &$locals, &$calls, &$assigned, &$opaque, &$evaluated, &$ternaries, &$mentions, &$members, &$written, &$handed): void {
             // Watching for these virtual nodes is the sanctioned way to pair returns with refined scope.
             // Collected first and outside the guard below, so that a reader wanting only a method body — the
             // throw analyzer, the tracer descending into a callee — never pays for the write half's failures.
@@ -480,6 +489,10 @@ final class FileAnalyzer
                 && $node->getStartFilePos() >= 0
             ) {
                 $calls[self::spanKey($node)] = $scope;
+            }
+
+            if ($node instanceof Node\Expr\Assign && LocalWrites::assignment($node) !== null) {
+                $assigned[self::spanKey($node)] = $scope;
             }
 
             // A ternary's branches are paired with their scopes once the walk is done, since which of a node
@@ -571,6 +584,7 @@ final class FileAnalyzer
             'arrays' => $arrays,
             'locals' => $locals,
             'calls' => $calls,
+            'assigned' => $assigned,
             'branches' => $branches,
             'mentions' => $mentions,
             'members' => $members,

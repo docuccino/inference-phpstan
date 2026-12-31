@@ -60,11 +60,15 @@ final class ParameterUse
      */
     public static function echoed(?Node\Expr $expr, array $parameters, array $body): ?string
     {
-        if (! $expr instanceof Node\Expr\Variable || ! is_string($expr->name) || ! in_array($expr->name, $parameters, true)) {
+        $value = $expr === null ? null : self::handedBack($expr);
+        if ($expr === null || ! $value instanceof Node\Expr\Variable || ! is_string($value->name) || ! in_array($value->name, $parameters, true)) {
             return null;
         }
 
-        return self::untouched($expr, $expr->name, $body, rebindsOnly: false) ? $expr->name : null;
+        // A link's own arguments may write to it: they are part of the expression, so nothing before it says so.
+        $named = (new NodeFinder)->find($expr, static fn (Node $node): bool => $node instanceof Node\Expr\Variable && $node->name === $value->name);
+
+        return count($named) === 1 && self::untouched($expr, $value->name, $body, rebindsOnly: false) ? $value->name : null;
     }
 
     /**
@@ -195,16 +199,82 @@ final class ParameterUse
      */
     public static function reachedWhen(Node $at, Scope $scope, array $parameters, array $body): ?ConditionTree
     {
+        return self::requiring(self::guardsTo($at, $body), $scope, $parameters, $body);
+    }
+
+    /**
+     * What a list of guards, each with the value it holds, requires of the parameters ({@see reachedWhen()}).
+     *
+     * @param  list<array{Node\Expr, bool}>  $guards
+     * @param  list<string>  $parameters
+     * @param  list<Node>  $body
+     */
+    public static function requiring(array $guards, Scope $scope, array $parameters, array $body): ?ConditionTree
+    {
         $tree = ConditionTree::all(array_map(
             static function (array $guard) use ($scope, $parameters, $body): ConditionTree {
                 $condition = self::condition($guard[0], $scope, $parameters, $body);
 
                 return $guard[1] ? $condition : ConditionTree::not($condition);
             },
-            self::guardsTo($at, $body),
+            $guards,
         ));
 
         return $tree->constrains() ? $tree : null;
+    }
+
+    /**
+     * Whether nothing in the statements a path ran before `$at` could have changed the value `$name` holds.
+     *
+     * @param  list<Node\Stmt>  $ran  as {@see HeldValues} lists them
+     * @param  list<Node>  $body
+     */
+    public static function untouchedAlong(array $ran, Node $at, string $name, array $body): bool
+    {
+        return self::nonePrecedes($at, $body, static fn (array $parents, Node $root): array => array_values(array_filter(
+            self::touches($name, $body, $parents, $root, rebindsOnly: false),
+            static function (Node $touch) use ($ran): bool {
+                foreach ($ran as $statement) {
+                    if ($statement->getStartFilePos() <= $touch->getStartFilePos() && $statement->getEndFilePos() >= $touch->getEndFilePos()) {
+                        return true;
+                    }
+                }
+
+                return false;
+            },
+        )));
+    }
+
+    /**
+     * The value a chain of calls that change nothing of it a document says (`$response->withHeaders([…])`)
+     * hands back, where the expression is one; else the expression.
+     */
+    public static function handedBack(Node\Expr $expr): Node\Expr
+    {
+        $value = $expr;
+        while ($value instanceof Node\Expr\MethodCall) {
+            if (! FluentResponseChain::isLink($value) || ! self::leavesUnchanged($value)) {
+                return $expr;
+            }
+            $value = $value->var;
+        }
+
+        return $value;
+    }
+
+    /** Whether a call on a response leaves its body, status and media type as they were. */
+    private static function leavesUnchanged(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall $call): bool
+    {
+        if (! $call->name instanceof Node\Identifier) {
+            return false;
+        }
+        $method = $call->name->toString();
+
+        return FluentResponseChain::statesNothing($method) || match ($method) {
+            'header', 'withoutHeader' => self::namesAHeaderOtherThanContentType($call),
+            'withHeaders' => self::listsHeadersOtherThanContentType($call),
+            default => false,
+        };
     }
 
     /**
@@ -578,7 +648,7 @@ final class ParameterUse
     }
 
     /** Whether the node takes a reference to the variable: a by-reference capture or array item. */
-    private static function referenced(Node $node, string $name): bool
+    public static function referenced(Node $node, string $name): bool
     {
         $target = match (true) {
             $node instanceof Node\ClosureUse && $node->byRef => $node->var,
@@ -876,7 +946,7 @@ final class ParameterUse
             }
 
             return (preg_match(self::READER, $method) !== 1 || in_array(strtolower($method), self::WRITERS_NAMED_AS_READERS, true))
-                && ! ($method === 'header' && self::namesAHeaderOtherThanContentType($call));
+                && ! self::leavesUnchanged($call);
         }
 
         // `$param->headers->method(…)`
@@ -891,7 +961,8 @@ final class ParameterUse
             }
 
             return ! in_array($method, self::HEADER_READERS, true)
-                && ! (in_array($method, self::HEADER_WRITES, true) && self::namesAHeaderOtherThanContentType($call));
+                && ! (in_array($method, self::HEADER_WRITES, true) && self::namesAHeaderOtherThanContentType($call))
+                && ! ($method === 'add' && self::listsHeadersOtherThanContentType($call));
         }
 
         return false;
@@ -905,6 +976,23 @@ final class ParameterUse
         return $first !== null
             && $first->value instanceof Node\Scalar\String_
             && strcasecmp($first->value->value, 'content-type') !== 0;
+    }
+
+    /** Whether a call setting several headers writes them out, each under a literal name that is not the media type's. */
+    private static function listsHeadersOtherThanContentType(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall $call): bool
+    {
+        $headers = $call->isFirstClassCallable() ? null : ($call->getArgs()[0]->value ?? null);
+        if (! $headers instanceof Node\Expr\Array_) {
+            return false;
+        }
+
+        foreach ($headers->items as $item) {
+            if (! $item->key instanceof Node\Scalar\String_ || strcasecmp($item->key->value, 'content-type') === 0) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function rootedAt(Node\Expr $target, string $name): bool

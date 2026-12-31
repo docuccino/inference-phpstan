@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Docuccino\Inference\PhpStan\Runtime\V2_2;
 
 use Docuccino\Core\Support\GeneratedDirectory;
+use Docuccino\Inference\PhpStan\Extensions\ConditionalAttributeReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Extensions\DataToResponseReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Extensions\DataTransformReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Extensions\ResourceCollectionReturnTypeExtension;
@@ -12,6 +13,7 @@ use Docuccino\Inference\PhpStan\Extensions\ResourceCollectionTransformReturnType
 use Docuccino\Inference\PhpStan\Extensions\ResponseFactoryFacadeReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Extensions\ResponseJsonReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Extensions\ValidatorMessageBagReturnTypeExtension;
+use Docuccino\Inference\PhpStan\Extensions\WrappedAttributeReturnTypeExtension;
 use Docuccino\Inference\PhpStan\Runtime\BootFailedException;
 use Docuccino\Inference\PhpStan\Runtime\FacadeAliases;
 use Docuccino\Inference\PhpStan\Runtime\PhpDocParserCopy;
@@ -298,12 +300,14 @@ final class RuntimeAdapter implements RuntimeAdapterContract
             ResourceCollectionTransformReturnTypeExtension::class => 'dynamicMethodReturnTypeExtension',
             ResourceCollectionReturnTypeExtension::class => 'dynamicStaticMethodReturnTypeExtension',
             ValidatorMessageBagReturnTypeExtension::class => 'dynamicMethodReturnTypeExtension',
-        ] as $extensionClass => $tag) {
+            ConditionalAttributeReturnTypeExtension::class => ['dynamicMethodReturnTypeExtension', 'dynamicStaticMethodReturnTypeExtension'],
+            WrappedAttributeReturnTypeExtension::class => 'dynamicStaticMethodReturnTypeExtension',
+        ] as $extensionClass => $tags) {
+            $tags = 'phpstan.broker.'.implode(', phpstan.broker.', (array) $tags);
             $services .= <<<NEON
                     -
                         class: {$extensionClass}
-                        tags:
-                            - phpstan.broker.{$tag}
+                        tags: [{$tags}]
 
                 NEON;
         }

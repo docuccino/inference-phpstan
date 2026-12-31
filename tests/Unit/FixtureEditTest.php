@@ -94,6 +94,10 @@ it('leaves the engine suite no truncating write but the ones that own their file
     // created itself has no reader to race: what may not happen is a truncating write to a path the rest
     // of the suite is reading.
     expect(truncatingWritesInEngineTests())->toBe([
+        // The config of the container a snippet is analysed in, in a temp directory named for the process and
+        // removed when it ends, and the snippet itself. Never in the fixture tree.
+        'inference-phpstan/tests/Support/RealScope.php::file_put_contents called in boot',
+        'inference-phpstan/tests/Support/RealScope.php::file_put_contents called in returned',
         // A routes source the engine reads closure lines off, in a temp file named for the process and the
         // source, removed when the process ends. Never in the fixture tree.
         'inference-phpstan/tests/Unit/ActionBodyNotFoundTest.php::file_put_contents called in bodyNotFoundRoutes',

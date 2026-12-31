@@ -4,15 +4,20 @@ declare(strict_types=1);
 
 namespace Docuccino\Inference\PhpStan\Analysis;
 
+use Docuccino\Core\Inference\DType\ArrayShapeField;
+use Docuccino\Core\Inference\DType\ArrayShapeT;
 use Docuccino\Core\Inference\DType\ClassT;
+use Docuccino\Core\Inference\DType\DType;
 use Docuccino\Core\Inference\DType\LiteralT;
 use Docuccino\Core\Inference\DType\NullT;
 use Docuccino\Core\Inference\DType\PayloadStatusT;
+use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Inference\PhpStan\Extensions\VendorConcern;
 use Docuccino\Inference\PhpStan\Throwing\ConstantSource;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use PHPStan\Reflection\MethodReflection;
+use PHPStan\Type\Type;
 use ReflectionClass;
 
 /**
@@ -32,7 +37,9 @@ final class ReturnedWrap
     private const WRAPPABLE = 'Spatie\\LaravelData\\Concerns\\WrappableData';
 
     /** The concerns whose methods hand the same object back with its wrap as it was, so a call may follow it. */
-    private const PASSED_THROUGH = ['Spatie\\LaravelData\\Support\\Partials\\ForwardsToPartialsDefinition', 'Spatie\\LaravelData\\Concerns\\AppendableData'];
+    private const PASSED_THROUGH = ['Spatie\\LaravelData\\Support\\Partials\\ForwardsToPartialsDefinition', self::APPENDABLE];
+
+    private const APPENDABLE = 'Spatie\\LaravelData\\Concerns\\AppendableData';
 
     /** The one method of {@see self::RESPONSABLE} that does, from laravel-data 4.24. */
     private const STATUS = 'withResponseStatus';
@@ -45,10 +52,11 @@ final class ReturnedWrap
      * decides the status: a class with a `calculateResponseStatus()` of its own need not read the one written.
      *
      * @param  callable(string): void  $read
+     * @param  callable(Type): DType  $translate
      */
-    public static function sentAs(ClassT $type, Node\Expr $expr, Scope $scope, callable $read): ClassT
+    public static function sentAs(ClassT $type, Node\Expr $expr, Scope $scope, callable $read, callable $translate): ClassT
     {
-        $wrapped = self::onto($type, $expr, $scope, $read);
+        $wrapped = self::onto(self::beside($type, $expr, $scope, $translate), $expr, $scope, $read);
         for ($call = $expr; $call instanceof Node\Expr\MethodCall; $call = $call->var) {
             $method = self::method($call, $scope);
             if ($method === null) {
@@ -111,6 +119,38 @@ final class ReturnedWrap
         }
 
         return $type;
+    }
+
+    /**
+     * `$type` with the members `->additional([...])` puts beside its own, as an argument ahead of the wrap:
+     * laravel-data's own concern holding their shape. The last call to name a member has it.
+     *
+     * @param  callable(Type): DType  $translate
+     */
+    private static function beside(ClassT $type, Node\Expr $expr, Scope $scope, callable $translate): ClassT
+    {
+        $members = [];
+        for ($call = $expr; $call instanceof Node\Expr\MethodCall; $call = $call->var) {
+            $method = self::method($call, $scope);
+            // Read off the object's own class, as the status is.
+            $class = $method === null ? null : $scope->getType($call)->getObjectClassReflections()[0] ?? null;
+            if ($method === null || $class === null || ! self::passes($class->getNativeReflection(), $method->getName(), [self::WRAPPABLE, self::RESPONSABLE, ...self::PASSED_THROUGH])) {
+                break;
+            }
+
+            $argument = $method->getName() === 'additional' ? $call->getArgs()[0] ?? null : null;
+            $shape = $argument === null || $argument->unpack ? null : $translate($scope->getType($argument->value));
+            foreach ($shape instanceof ArrayShapeT ? $shape->fields : [] as $field) {
+                $later = $members[$field->key] ?? null;
+                if ($later === null) {
+                    $members[$field->key] = $field;
+                } elseif ($later->optional) {
+                    $members[$field->key] = new ArrayShapeField($field->key, UnionT::of([$later->type, $field->type]), $field->optional);
+                }
+            }
+        }
+
+        return $members === [] ? $type : new ClassT($type->fqcn, [...$type->typeArgs, new ClassT(self::APPENDABLE, [new ArrayShapeT(array_values(array_reverse($members, true)))])]);
     }
 
     private static function method(Node\Expr\MethodCall $call, Scope $scope): ?MethodReflection

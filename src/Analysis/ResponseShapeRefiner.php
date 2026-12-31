@@ -784,6 +784,7 @@ final class ResponseShapeRefiner
         if ($assignment === null
             || $assignment[0] instanceof Node\Expr\Variable
             || $assignment[0]->getEndFilePos() >= $local->getStartFilePos()
+            || HeldValues::shared($local->name, $this->fileAnalyzer->bodyAround($scope->getFile(), $local->getStartFilePos()) ?? [])
         ) {
             return null;
         }
@@ -808,13 +809,37 @@ final class ResponseShapeRefiner
             return null;
         }
 
-        $file = $scope->getFile();
-        $body = $this->fileAnalyzer->bodyAround($file, $local->getStartFilePos());
-        if ($body === null) {
+        $body = $this->fileAnalyzer->bodyAround($scope->getFile(), $local->getStartFilePos());
+
+        return $body === null ? null : $this->restatements($scope->getFile())->before($body, $local->name, $local->getStartFilePos());
+    }
+
+    /**
+     * A value assigned to a local on one path to its return, with what the statements run since say of it laid
+     * over it ({@see HeldValues}); null where they say nothing, so the value reads as it was built.
+     *
+     * @param  list<Node\Stmt>  $ran
+     * @return array{RefinedResponse|null}|null
+     */
+    public function restatedAlong(Node\Expr $value, Scope $scope, Node\Expr\Variable $local, array $ran): ?array
+    {
+        $restated = is_string($local->name) ? $this->restatements($scope->getFile())->before($ran, $local->name, $local->getStartFilePos()) : null;
+        $label = ContentTypeLabel::of($ran, $local);
+        if ($restated === null && $label === null) {
             return null;
         }
 
-        $restatements = new LocalRestatements(
+        $sent = $this->refineExpr($value, $scope, self::ownParameters($scope), 0) ?? $this->bare($value, $scope);
+        if ($restated !== null) {
+            $sent = $this->restate($sent, $restated, $value, $this->isPlain($value, $scope));
+        }
+
+        return [$label === null ? $sent : $sent?->withContentType($label)];
+    }
+
+    private function restatements(string $file): LocalRestatements
+    {
+        return new LocalRestatements(
             function (Node\Expr\MethodCall $call) use ($file): ?array {
                 $at = $this->fileAnalyzer->scopeAtCall($file, $call);
 
@@ -822,8 +847,6 @@ final class ResponseShapeRefiner
             },
             fn (int $at, ?Node\Expr\MethodCall $madeOn): bool => $this->fileAnalyzer->keepsAt($file, $at, $madeOn, $this->touchProject(...)),
         );
-
-        return $restatements->before($body, $local->name, $local->getStartFilePos());
     }
 
     /**
@@ -833,7 +856,7 @@ final class ResponseShapeRefiner
      *
      * @param  Restated  $restated
      */
-    private function restate(RefinedResponse $built, array $restated, Node\Expr\Variable $local, bool $plain): ?RefinedResponse
+    private function restate(RefinedResponse $built, array $restated, Node\Expr $local, bool $plain): ?RefinedResponse
     {
         [$status, $unknown] = [$restated['status'], $restated['statusUnknown']];
         if ($restated['mayAlsoBe'] !== [] && ! $unknown) {

@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 use Docuccino\Core\Inference\CallCondition;
 use Docuccino\Core\Inference\TypeCondition;
+use Docuccino\Inference\PhpStan\Analysis\FluentResponseChain;
 use Docuccino\Inference\PhpStan\Analysis\ParameterUse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Response;
+use Illuminate\Session\ArraySessionHandler;
+use Illuminate\Session\Store;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
 use PhpParser\ParserFactory;
@@ -18,6 +21,8 @@ use PHPStan\Type\Constant\ConstantIntegerType;
 use PHPStan\Type\NullType;
 use PHPStan\Type\Type;
 use PHPStan\Type\UnionType;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 
@@ -57,6 +62,14 @@ it('reads a returned parameter as unchanged only where nothing that can run firs
     'a header other than the media type set' => ['$response->headers->set(\'X-Trace\', \'1\'); return $response;', 'response'],
     'a header removed' => ['$response->headers->remove(\'X-Powered-By\'); return $response;', 'response'],
     'a header set through the response' => ['$response->header(\'X-Trace\', \'1\'); return $response;', 'response'],
+    'several headers set through the response' => ['$response->withHeaders([\'X-Trace\' => \'1\', \'Vary\' => \'Accept\']); return $response;', 'response'],
+    'several headers added to the bag' => ['$response->headers->add([\'X-Trace\' => \'1\']); return $response;', 'response'],
+    'the media type among several headers' => ['$response->withHeaders([\'X-Trace\' => \'1\', \'content-type\' => \'text/plain\']); return $response;', null],
+    'several headers built elsewhere' => ['$response->withHeaders($headers); return $response;', null],
+    'several headers, some spread in' => ['$response->withHeaders([\'X-Trace\' => \'1\', ...$headers]); return $response;', null],
+    'returned by the call that sets its headers' => ['return $response->header(\'X-Trace\', \'1\')->withHeaders([\'Vary\' => \'Accept\'])->setPrivate();', 'response'],
+    'returned by the call that sets its status' => ['return $response->setStatusCode(500);', null],
+    'returned by a call handed what may write to it' => ['return $response->header(\'X-Trace\', \\App\\Trace::of($response));', null],
     'the media type rewritten through the header bag' => ['$response->headers->set(\'Content-Type\', \'text/plain\'); return $response;', null],
     'the media type rewritten in another case' => ['$response->headers->set(\'content-type\', \'text/plain\'); return $response;', null],
     'the media type removed' => ['$response->headers->remove(\'Content-Type\'); return $response;', null],
@@ -162,8 +175,47 @@ it('reads a call on the response as a reader only by its name: get, is or has, t
     'is…' => ['isSuccessful', 'response'],
     'has…' => ['hasVary', 'response'],
     'a prefix without the capital' => ['issue', null],
-    'a writer' => ['setPrivate', null],
+    'a writer' => ['setNotModified', null],
 ]);
+
+it('reads a call a response chain documents nothing of as one that leaves its body, status and media type alone', function (string $method, array $arguments): void {
+    // Stated from the method itself, called on a real response.
+    $response = match (true) {
+        method_exists(JsonResponse::class, $method) => new JsonResponse(['message' => 'x'], 422),
+        method_exists(RedirectResponse::class, $method) => (new RedirectResponse('https://example.test/', 303))->setSession(new Store('test', new ArraySessionHandler(1))),
+        default => new BinaryFileResponse(__FILE__, 206),
+    };
+    if ($response instanceof RedirectResponse) {
+        $response->setRequest(Illuminate\Http\Request::create('/'));
+    }
+    $sends = static fn (): array => [$response->getStatusCode(), $response->getContent(), $response->headers->get('Content-Type')];
+    $before = $sends();
+    $response->{$method}(...$arguments);
+    if (! str_ends_with($method, 'Fragment')) { // a redirect's page names its target, fragment and all
+        expect($sends())->toBe($before);
+    }
+
+    [$expr, $parameters, $body] = parameterUseBody('$response->'.$method.'(); return $response;');
+    expect(ParameterUse::echoed($expr, $parameters, $body))->toBe('response');
+})->with(static function (): array {
+    $arguments = [
+        'cookie' => [new Cookie('a', 'b')], 'withCookie' => [new Cookie('a', 'b')], 'withoutCookie' => [new Cookie('a', 'b')], 'withException' => [new RuntimeException],
+        'setProtocolVersion' => ['1.1'], 'setCharset' => ['utf-8'], 'setCache' => [['max_age' => 5]], 'setMaxAge' => [5], 'setSharedMaxAge' => [5],
+        'setTtl' => [5], 'setClientTtl' => [5], 'setStaleIfError' => [5], 'setStaleWhileRevalidate' => [5], 'setEtag' => ['a'],
+        'setLastModified' => [new DateTimeImmutable], 'setExpires' => [new DateTimeImmutable], 'setDate' => [new DateTimeImmutable], 'setVary' => ['Accept'],
+        'setContentDisposition' => ['attachment'], 'with' => ['a', 'b'], 'withErrors' => [['a' => 'b']], 'withInput' => [['a' => 'b']], 'withCookies' => [[new Cookie('a', 'b')]],
+        'withFragment' => ['a'],
+    ];
+    $rows = [];
+    foreach ((new ReflectionClassConstant(FluentResponseChain::class, 'LINKS'))->getValue() as $method => $states) {
+        if ($states === (new ReflectionClassConstant(FluentResponseChain::class, 'UNDOCUMENTED'))->getValue()) {
+            $rows[$method] = [$method, $arguments[$method] ?? []];
+        }
+    }
+    expect(count($rows))->toBeGreaterThan(20);
+
+    return $rows;
+});
 
 it('reads a get/is/has method of a response as a reader only where calling it changes nothing the response sends', function (string $class, string $method): void {
     // Stated from the method itself: called on a response carrying validators the request matches, which is

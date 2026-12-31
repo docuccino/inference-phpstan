@@ -164,15 +164,97 @@ it('proves the class a guard on the rendered response tests, however the guard i
     'a parenthesised negation of another class' => ['redirectGuarded', 'Illuminate\\Http\\RedirectResponse', true, 'Illuminate\\Http\\RedirectResponse'],
 ])->group('fixture');
 
-it('records no class fact about a response the callback rebinds before it returns', function (): void {
-    $sites = respondReturns('jsonRebound', 'Illuminate\\Auth\\AuthenticationException');
+/** A return's type, the parameter it hands back, and what reaches it, as the finalizer reads them. */
+function heldFacts(ReturnSite $site): array
+{
+    return [
+        $site->type instanceof ClassT ? $site->type->fqcn : $site->type->kind(),
+        $site->returnsParameter,
+        $site->reachedWhen?->toArray(),
+    ];
+}
 
-    // At the return the variable holds the rebuilt response or the one it was handed, and the guard reads
-    // the first as not a JsonResponse: a fact about the variable, not about what the callback was handed.
-    expect($sites)->toHaveCount(1)
-        ->and($sites[0]->returnsParameter)->toBeNull()
-        ->and($sites[0]->typeConditions)->toBe([]);
+it('reads a response assigned on some paths as each value the return may send, with what chooses it', function (): void {
+    $legacy = ['all' => [
+        ['call' => ['parameter' => 'request', 'method' => 'is', 'arguments' => ['api/legacy/*'], 'value' => true]],
+        ['type' => ['parameter' => 'response', 'class' => 'Illuminate\\Http\\JsonResponse', 'value' => true]],
+    ]];
+
+    $sites = respondReturns('legacyRebound', 'Illuminate\\Auth\\AuthenticationException');
+
+    // The header set after the branch changes neither body, so the response handed in is still handed back.
+    expect(array_map(heldFacts(...), $sites))->toBe([
+        ['Illuminate\\Http\\JsonResponse', null, $legacy],
+        ['unknown', 'response', ['not' => $legacy]],
+    ]);
+
+    // `response()->json()` with no status answers 200, whatever the error was rendered with.
+    $rebuilt = $sites[0]->type;
+    expect($rebuilt)->toBeInstanceOf(ClassT::class)
+        ->and(array_keys(echoedMembers($rebuilt->typeArgs[0])))->toBe(['ok', 'code', 'error'])
+        ->and($rebuilt->typeArgs[1] ?? null)->toEqual(new LiteralT(200));
 })->group('fixture');
+
+it('reads a ternary assigned back to the response as both of its branches', function (): void {
+    $legacy = ['call' => ['parameter' => 'request', 'method' => 'is', 'arguments' => ['api/legacy/*'], 'value' => true]];
+
+    expect(array_map(heldFacts(...), respondReturns('legacyReboundTernary', 'Illuminate\\Auth\\AuthenticationException')))->toBe([
+        ['Illuminate\\Http\\JsonResponse', null, $legacy],
+        ['unknown', 'response', ['not' => $legacy]],
+    ]);
+})->group('fixture');
+
+it('reads the statements run on a rebuilt response as part of it, for the exceptions it is rebuilt for alone', function (): void {
+    $validation = respondReturns('validationRebound', 'Illuminate\\Validation\\ValidationException');
+    expect($validation)->toHaveCount(1);
+
+    $type = $validation[0]->type;
+    expect($type)->toBeInstanceOf(ClassT::class)
+        ->and(array_keys(echoedMembers($type->typeArgs[0])))->toBe(['fields'])
+        ->and($type->typeArgs[1] ?? null)->toEqual(new LiteralT(422))
+        ->and($type->typeArgs[2] ?? null)->toEqual(new LiteralT('application/problem+json'));
+
+    $other = respondReturns('validationRebound', 'Illuminate\\Auth\\AuthenticationException');
+    expect(array_map(static fn (ReturnSite $site): ?string => $site->returnsParameter, $other))->toBe(['response']);
+})->group('fixture');
+
+it('reads a response handed back by the call that adds its headers as unchanged', function (): void {
+    expect(array_map(static fn (ReturnSite $site): ?string => $site->returnsParameter, respondReturns('headersChained')))
+        ->toBe(['response', 'response']);
+})->group('fixture');
+
+it('reads a rebuilt JSON response and the one handed in apart, each under the guard as it was asked', function (): void {
+    $json = ['type' => ['parameter' => 'response', 'class' => 'Illuminate\\Http\\JsonResponse', 'value' => true]];
+
+    // The guard asks about the response handed in, so it holds for the rebuilt one, which is not JsonResponse.
+    expect(array_map(heldFacts(...), respondReturns('jsonRebound', 'Illuminate\\Auth\\AuthenticationException')))->toBe([
+        ['Illuminate\\Http\\JsonResponse', null, $json],
+        ['unknown', 'response', ['not' => $json]],
+    ]);
+})->group('fixture');
+
+it('reads a render callback writing one variable per exception as the body of the exception thrown', function (string $method, string $thrown, ?array $members, ?int $status): void {
+    $analysis = ActionAnalysis::fromArray(FixtureRunner::analyzeCallable(
+        'app/Exceptions/RenderCallbacks.php',
+        '',
+        '',
+        line: exceptionsFixtureLine('RenderCallbacks.php', 'function '.$method.'(') + 2,
+        param: 'e',
+        narrowType: $thrown,
+    ));
+    expect($analysis->returns)->toHaveCount(1);
+
+    $type = $analysis->returns[0]->type;
+    $body = $type instanceof ClassT ? ($type->typeArgs[0] ?? null) : null;
+    $read = $type instanceof ClassT ? ($type->typeArgs[1] ?? null) : null;
+    expect($body instanceof ArrayShapeT ? array_keys(echoedMembers($body)) : null)->toBe($members)
+        ->and($read instanceof LiteralT ? $read->value : null)->toBe($status);
+})->with([
+    'the type the branch tests' => ['assignedPerType', 'App\\Exceptions\\OutOfStockException', ['error', 'retry'], 409],
+    'any other type' => ['assignedPerType', 'App\\Exceptions\\OrderConflictException', ['error'], 423],
+    // The request picks between two bodies here, and a renderer read for one answer is given neither.
+    'one the request decides' => ['assignedPerRequest', 'App\\Exceptions\\OutOfStockException', null, null],
+])->group('fixture');
 
 it('records no class fact where the callback tests none', function (string $method): void {
     foreach (respondReturns($method, 'Illuminate\\Auth\\AuthenticationException') as $site) {

@@ -151,6 +151,18 @@ final class FluentResponseChain
         private readonly Closure $payloadIn,
     ) {}
 
+    /** Whether a call is written as a link this reads: by name, one of {@see LINKS}. What it is made on is the caller's to know. */
+    public static function isLink(Node\Expr\MethodCall $call): bool
+    {
+        return $call->name instanceof Node\Identifier && isset(self::LINKS[$call->name->toString()]) && ! $call->isFirstClassCallable();
+    }
+
+    /** Whether the link of that name touches no fact the document carries. */
+    public static function statesNothing(string $method): bool
+    {
+        return (self::LINKS[$method] ?? null) === self::UNDOCUMENTED;
+    }
+
     /**
      * The receiver the chain was built on plus what its links stated, or null when there is no chain here
      * — either nothing was peeled, or a call on the response hands back something other than it.
@@ -212,7 +224,7 @@ final class FluentResponseChain
      */
     private function readLink(Node\Expr\MethodCall $call, Scope $scope): array|false|null
     {
-        $receiver = $this->translator->translate($scope->getType($call->var));
+        $receiver = self::oneClass($this->translator->translate($scope->getType($call->var)));
         $root = $receiver instanceof ClassT ? ($this->rootOf)($receiver->fqcn) : null;
         if (! $receiver instanceof ClassT || $root === null) {
             return null;
@@ -248,6 +260,20 @@ final class FluentResponseChain
             self::UNDOCUMENTED => LinkFacts::untouched(),
             default => LinkFacts::unread(),
         };
+    }
+
+    /** A response assigned in several branches is one class wherever they join, whatever each was built with. */
+    private static function oneClass(DType $type): DType
+    {
+        $members = $type instanceof UnionT ? $type->members : [];
+        $first = $members[0] ?? null;
+        foreach ($members as $member) {
+            if (! $member instanceof ClassT || ! $first instanceof ClassT || $member->fqcn !== $first->fqcn) {
+                return $type;
+            }
+        }
+
+        return $first ?? $type;
     }
 
     /**

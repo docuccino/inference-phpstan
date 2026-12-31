@@ -18,6 +18,7 @@ use Docuccino\Core\Inference\ConditionTree;
 use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\DType;
 use Docuccino\Core\Inference\DType\NullT;
+use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Core\Inference\DType\UnknownT;
 use Docuccino\Core\Inference\DType\VoidT;
 use Docuccino\Core\Inference\ReturnSite;
@@ -36,6 +37,7 @@ use Docuccino\Inference\PhpStan\Runtime\RuntimeAdapter;
 use Docuccino\Inference\PhpStan\Support\ConstantFiles;
 use Docuccino\Inference\PhpStan\Support\ProjectFilter;
 use Docuccino\Inference\PhpStan\Support\SourceOrder;
+use Docuccino\Inference\PhpStan\Support\WrappedModelFiles;
 use Docuccino\Inference\PhpStan\Throwing\AnalyzedBodies;
 use Docuccino\Inference\PhpStan\Throwing\CarriedResponses;
 use Docuccino\Inference\PhpStan\Throwing\CaseStatus;
@@ -56,6 +58,7 @@ use PHPStan\Analyser\Scope;
 use PHPStan\Node\ClosureReturnStatementsNode;
 use PHPStan\Node\InArrowFunctionNode;
 use PHPStan\Node\MethodReturnStatementsNode;
+use PHPStan\Type\NeverType;
 use PHPStan\Type\ObjectType;
 use Throwable;
 
@@ -123,6 +126,8 @@ final class PhpStanTypeEngine implements TypeEngine
     private ?CalleeResolver $callees = null;
 
     private ?ConstantFiles $constantFiles = null;
+
+    private ?WrappedModelFiles $wrappedModels = null;
 
     /**
      * The helpers a narrowed harvest is inside, outermost first: how deep it has followed the exception, and
@@ -243,7 +248,7 @@ final class PhpStanTypeEngine implements TypeEngine
             returns: $returns,
             throws: $throws,
             diagnostics: $truncation === null ? $diagnostics : [...$diagnostics, $truncation],
-            dependencyFiles: $this->constantFiles()->with([$action->file, ...$harvest['files'], ...$throwAnalyzer->visitedFiles(), ...$this->drainRefinerFiles()]),
+            dependencyFiles: $this->constantFiles()->with([$action->file, ...$harvest['files'], ...$throwAnalyzer->visitedFiles(), ...$this->drainRefinerFiles(), ...$this->wrappedModels()->of($action->class)]),
         );
     }
 
@@ -298,18 +303,66 @@ final class PhpStanTypeEngine implements TypeEngine
         };
         foreach ($body->returns as $return) {
             $location = new SourceLocation($file, $return['at']->getStartLine());
-            $scope = $this->fileAnalyzer->stableScope($return['scope']);
-            if ($return['expr'] !== null && Unreached::alwaysThrows($return['expr'], $scope, $read)) {
-                continue;
-            }
-            // One return statement can be several responses: an application's `toResponse()` answering a
-            // guard arm beside the framework's rendering ({@see ResponseShapeRefiner::refineArms()}).
-            foreach ($this->siteShapes($return['expr'], $scope) as $shape) {
-                $returns[] = new ReturnSite($shape['type'], $location, $shape['component']);
+            foreach ($this->answers($return['expr'], $this->fileAnalyzer->stableScope($return['scope']), $file) as [$expr, $scope]) {
+                if ($expr !== null && Unreached::alwaysThrows($expr, $scope, $read)) {
+                    continue;
+                }
+                // One return statement can be several responses: an application's `toResponse()` answering a
+                // guard arm beside the framework's rendering ({@see ResponseShapeRefiner::refineArms()}).
+                foreach ($this->siteShapes($expr, $scope) as $shape) {
+                    $returns[] = new ReturnSite($shape['type'], $location, $shape['component']);
+                }
             }
         }
 
         return ['returns' => $returns, 'files' => $files];
+    }
+
+    /**
+     * A returned `match` or ternary as what each arm answers, where one of them is a response: the type all arms
+     * share says neither the status nor the body of any. Between other values it stays the one value it is.
+     *
+     * @return list<array{Node\Expr|null, Scope}>
+     */
+    private function answers(?Node\Expr $expr, Scope $scope, string $file): array
+    {
+        $arms = $expr === null ? [] : $this->arms($expr, $scope, $file);
+        foreach ($arms as [$arm, $armScope]) {
+            foreach (count($arms) > 1 ? $armScope->getType($arm)->getObjectClassNames() : [] as $class) {
+                if ($this->refiner()->responseRoot($class) !== null) {
+                    // One that aborts answers with nothing.
+                    return array_values(array_filter($arms, static fn (array $of): bool => ! $of[1]->getType($of[0]) instanceof NeverType));
+                }
+            }
+        }
+
+        return [[$expr, $scope]];
+    }
+
+    /**
+     * {@see branches()}, through each arm of a `match` too.
+     *
+     * @return non-empty-list<array{Node\Expr, Scope}>
+     */
+    private function arms(Node\Expr $expr, Scope $scope, string $file): array
+    {
+        $arms = [];
+        foreach ($expr instanceof Node\Expr\Match_ ? $expr->arms : [] as $arm) {
+            array_push($arms, ...$this->arms($arm->body, $scope, $file));
+        }
+        if ($arms !== []) {
+            return $arms;
+        }
+
+        $branches = $this->branches($expr, $scope, $file);
+        if (count($branches) === 1) {
+            return [[$expr, $scope]];
+        }
+        foreach ($branches as [$branch, $branchScope]) {
+            array_push($arms, ...$this->arms($branch, $branchScope, $file));
+        }
+
+        return $arms === [] ? [[$expr, $scope]] : $arms;
     }
 
     /**
@@ -352,7 +405,7 @@ final class PhpStanTypeEngine implements TypeEngine
         if (! ResponseShapeRefiner::isResponseFqcn($type->fqcn)) {
             // The router sends a returned Responsable as its `toResponse()`, so an application-written one
             // answers for the object rather than the class's own shape.
-            $rendered = $this->refiner()->renderedByOverride($expr, $scope) ?? [ReturnedWrap::sentAs($type, $expr, $scope, $this->refiner()->touchProject(...))];
+            $rendered = $this->refiner()->renderedByOverride($expr, $scope) ?? [ReturnedWrap::sentAs($type, $expr, $scope, $this->refiner()->touchProject(...), $this->translator->translate(...))];
 
             return array_map(static fn (DType $each): array => ['type' => $each, 'component' => null], $rendered);
         }
@@ -372,6 +425,11 @@ final class PhpStanTypeEngine implements TypeEngine
     private function constantFiles(): ConstantFiles
     {
         return $this->constantFiles ??= new ConstantFiles($this->adapter, $this->appFilter);
+    }
+
+    private function wrappedModels(): WrappedModelFiles
+    {
+        return $this->wrappedModels ??= new WrappedModelFiles($this->adapter->reflectionProvider(), $this->appFilter);
     }
 
     /**
@@ -495,6 +553,7 @@ final class PhpStanTypeEngine implements TypeEngine
                 ...$narrowed['files'],
                 ...$returned['files'],
                 ...$this->drainRefinerFiles(),
+                ...$this->wrappedModels()->of($callable->class),
             ]),
         );
     }
@@ -604,13 +663,13 @@ final class PhpStanTypeEngine implements TypeEngine
 
             if ($expands && $expr instanceof Node\Expr\Ternary && $expr->if !== null) {
                 foreach ($this->branches($expr, $scope, $callable->file) as [$branch, $branchScope]) {
-                    $sites[] = $this->site($branch, $branch, $branchScope, $subject, null, $body, $probes, $every);
+                    array_push($sites, ...$this->heldSites($branch, $branch, $branchScope, $subject, $body, $probes, $callable));
                 }
 
                 continue;
             }
 
-            $sites[] = $this->site($expr, $returnNode, $scope, $subject, null, $body, $probes, $every);
+            array_push($sites, ...$this->heldSites($expr, $returnNode, $scope, $subject, $body, $probes, $callable));
         }
 
         if ($subject === null || $narrowTo === null) {
@@ -644,12 +703,8 @@ final class PhpStanTypeEngine implements TypeEngine
             // with another condition the scope proves neither, so the test is answered here, by the same reading.
             $admitted = [];
             foreach ($satisfiable as $candidate) {
-                $candidate['reachedWhen'] = self::answerSubject($candidate['reachedWhen'], $subject, $narrowTo);
-                if ($candidate['reachedWhen']?->evaluate(static fn (): ?bool => null) === false) {
-                    continue;
-                }
-                if ($candidate['scope'] === null || ! $candidate['scope']->getType($subject)->isSuperTypeOf(new ObjectType($narrowTo))->no()) {
-                    $admitted[] = $candidate;
+                if (self::admits($candidate, $subject, $narrowTo)) {
+                    $admitted[] = ['reachedWhen' => self::answerSubject($candidate['reachedWhen'], $subject, $narrowTo)] + $candidate;
                 }
             }
 
@@ -870,7 +925,7 @@ final class PhpStanTypeEngine implements TypeEngine
             'component' => $shape['component'],
             'guard' => $rebound ? [] : ($guard ?? $this->paramGuard($subject, $scope)),
             'delegates' => $this->isDelegation($shape['type']),
-            'echoes' => $every ? ParameterUse::echoed($expr, $body->parameters, $body->nodes) : null,
+            'echoes' => $every ? $this->echoed($expr, $scope, $body) : null,
             'conditions' => ParameterUse::conditionsAt($scope, $probes['calls'], $held),
             'typeConditions' => ParameterUse::typeConditionsAt($scope, $probes['tests'], $held),
             'reachedWhen' => $every ? ParameterUse::reachedWhen($positioned, $scope, $body->parameters, $body->nodes) : null,
@@ -878,6 +933,110 @@ final class PhpStanTypeEngine implements TypeEngine
             'expr' => $expr,
             'foldScope' => $scope,
         ];
+    }
+
+    /**
+     * The site of one returned expression, or — for a variable assigned on some paths and not others — one per
+     * value it may hold there ({@see HeldValues}), each read where it was assigned, with the guards that choose it.
+     * A reader choosing one site is given one only where the narrowed type leaves a single value: which of
+     * several is sent is not its to pick.
+     *
+     * @param  Probes  $probes
+     * @return non-empty-list<NarrowedSite>
+     */
+    private function heldSites(?Node\Expr $expr, Node $positioned, Scope $scope, ?Node\Expr $subject, CallableBody $body, array $probes, CallableRef $callable): array
+    {
+        $every = $callable->narrowToEvery || $callable->returnsExceptions;
+        $whole = $this->site($expr, $positioned, $scope, $subject, null, $body, $probes, $every);
+        // Any other value may be written to by reference, or narrowed, between the two: it is what it is here.
+        $held = $expr instanceof Variable && ! $callable->returnsExceptions && $this->isResponse($whole['type']) ? HeldValues::at($expr, $body->nodes) : null;
+        if (! $expr instanceof Variable || ! is_string($expr->name) || $held === null) {
+            return [$whole];
+        }
+
+        $sites = [];
+        foreach ($held as $path) {
+            $along = static fn (string $name): bool => ParameterUse::untouchedAlong($path['ran'], $positioned, $name, $body->nodes);
+            if ($path['value'] === null || $path['at'] === null) {
+                if (! in_array($expr->name, $body->parameters, true)) {
+                    continue; // never assigned on this path, so nothing is sent on it
+                }
+                // Its type here is joined with every other path's, and says nothing of the value handed in.
+                $site = ['type' => new UnknownT('a parameter written to'), 'component' => null, 'expr' => null, 'echoes' => $every && $along($expr->name) ? $expr->name : null] + $whole;
+                $at = $scope;
+            } else {
+                $at = $this->fileAnalyzer->scopeAtAssignment($callable->file, $path['at']);
+                if ($path['branch'] !== null) {
+                    $at = $this->fileAnalyzer->branchScopes($callable->file, $path['branch'][0])[$path['branch'][1] ? 0 : 1] ?? null;
+                }
+                if ($at === null) {
+                    return [$whole];
+                }
+                $site = $this->site($path['value'], $path['value'], $at, $subject, null, $body, $probes, $every);
+                // One of several responses.
+                if (! $site['type'] instanceof ClassT || ! $this->isResponse($site['type'])) {
+                    return [$whole];
+                }
+                if ($site['echoes'] !== null && ! ($along($site['echoes']) && $along($expr->name))) {
+                    $site['echoes'] = null;
+                }
+                $fqcn = $site['type']->fqcn;
+                $sent = $this->refiner()->restatedAlong($path['value'], $at, $expr, $path['ran']);
+                if ($sent !== null) {
+                    $sentAs = ResponseShapeRefiner::isTransportFqcn($fqcn) ? $fqcn : ResponseShapeRefiner::CANONICAL_RESPONSE;
+                    $site = ['expr' => null] + ResponseArms::sites($sent[0] === null ? null : [$sent[0]], new ClassT($fqcn), $sentAs)[0] + $site;
+                }
+                $site = ['pos' => $whole['pos'], 'line' => $whole['line']] + $site;
+            }
+
+            $guards = [...ParameterUse::guardsTo($positioned, $body->nodes), ...$path['when']];
+            $sites[] = ['reachedWhen' => ParameterUse::requiring($guards, $at, $body->parameters, $body->nodes)] + $site;
+        }
+
+        if (! $every) {
+            $narrowTo = $callable->narrowType;
+            $sites = $subject === null || $narrowTo === null ? $sites : array_values(array_filter($sites, static fn (array $site): bool => NarrowingGuard::satisfiedBy($site['guard'], $narrowTo) && self::admits($site, $subject, $narrowTo)));
+
+            return count($sites) === 1 ? $sites : [$whole];
+        }
+
+        return $sites === [] ? [$whole] : $sites;
+    }
+
+    /**
+     * Whether a value of `$narrowTo` can reach the site, by its guards and by PHPStan's own type for the parameter.
+     *
+     * @param  NarrowedSite  $site
+     */
+    private static function admits(array $site, Node\Expr $subject, string $narrowTo): bool
+    {
+        return self::answerSubject($site['reachedWhen'], $subject, $narrowTo)?->evaluate(static fn (): ?bool => null) !== false
+            && ($site['scope'] === null || ! $site['scope']->getType($subject)->isSuperTypeOf(new ObjectType($narrowTo))->no());
+    }
+
+    /** Whether the type is a response, or one of several. */
+    private function isResponse(DType $type): bool
+    {
+        foreach ($type instanceof UnionT ? $type->members : [$type] as $member) {
+            if (! $member instanceof ClassT || $this->refiner()->responseRoot($member->fqcn) === null) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** The parameter returned unchanged ({@see ParameterUse::echoed()}); a call on one hands it back only where it is a response. */
+    private function echoed(?Node\Expr $expr, Scope $scope, CallableBody $body): ?string
+    {
+        $value = $expr === null ? null : ParameterUse::handedBack($expr);
+        if ($value !== null && $value !== $expr) {
+            if (! $this->isResponse($this->translator->translate($scope->getType($value)))) {
+                return null;
+            }
+        }
+
+        return ParameterUse::echoed($expr, $body->parameters, $body->nodes);
     }
 
     /** Whether the subject may hold another value where `$at` is reached: a rebound parameter, or `$this->{property}` assigned before. */
