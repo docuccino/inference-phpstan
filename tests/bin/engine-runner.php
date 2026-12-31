@@ -29,7 +29,7 @@ declare(strict_types=1);
  *   php engine-runner.php trace-qb-enrich           <controllerFile> <class> <method>
  *   php engine-runner.php trace-qb-bounds           <fileBudget> <traceDepth> <controllerFile> <class> <method>
  *   php engine-runner.php trace-rules               <file> <class> <method>
- *   php engine-runner.php trace-inline-rules        <controllerFile> <class> <method>
+ *   php engine-runner.php trace-inline-rules        <controllerFile> <class> <method> [explainedRuleClass]
  *   php engine-runner.php trace-json-api-paginate   <controllerFile> <class> <method>
  *   php engine-runner.php trace-pagination-terminal <controllerFile> <class> <method>
  *   php engine-runner.php trace-created-resource    <controllerFile> <class> <method> [verb]
@@ -78,6 +78,7 @@ use Docuccino\Laravel\Extensions\FileResponseVisitor;
 use Docuccino\Laravel\Extensions\RequestHeadersExtension;
 use Docuccino\Laravel\Integrations\ApiResources\CreatedResourceResponsesExtension;
 use Docuccino\Laravel\Integrations\ApiResources\WrappedCollectionVisitor;
+use Docuccino\Laravel\Integrations\FormRequest\ConstValueToRules;
 use Docuccino\Laravel\Integrations\FormRequest\InlineRulesVisitor;
 use Docuccino\Laravel\Integrations\FormRequest\RulesMethodVisitor;
 use Docuccino\Laravel\Integrations\QueryBuilder\FilterColumn;
@@ -88,6 +89,7 @@ use Docuccino\Laravel\Integrations\QueryBuilder\QueryBuilderTraceVisitor;
 use Docuccino\Laravel\Integrations\QueryBuilder\ScopeParameterResolver;
 use Docuccino\Laravel\Integrations\SpatieData\DataResponseStatus;
 use Docuccino\Laravel\Integrations\Support\PaginationTerminalVisitor;
+use Docuccino\Laravel\Integrations\Validation\CustomRuleReader;
 use Docuccino\Laravel\Links\DataConstruction;
 use Docuccino\Laravel\Links\DataSourceVisitor;
 use Docuccino\Laravel\Links\ResourceModelVisitor;
@@ -590,7 +592,9 @@ $result = match ($mode) {
         // InlineRulesVisitor traces the controller action, so the engine's bounded descent has to reach
         // a `Validator::make($data, [...])` call inside a Queries class one hop away and recover its
         // rule array — the modular GET-params validation pattern.
-        $visitor = new InlineRulesVisitor;
+        // A rule class something explains is kept, with the arguments read off its `new`.
+        $explained = $GLOBALS['argv'][5] ?? null;
+        $visitor = new InlineRulesVisitor(new ConstValueToRules(new CustomRuleReader(static fn (string $class): bool => $class === $explained)));
         $engine->trace($ref, $visitor);
 
         $fields = [];
@@ -599,6 +603,7 @@ $result = match ($mode) {
                 'name' => $rule->name,
                 'parameters' => $rule->parameters,
                 'note' => $rule->note,
+                ...($rule->arguments === [] ? [] : ['arguments' => $rule->arguments]),
             ], $rules);
         }
 

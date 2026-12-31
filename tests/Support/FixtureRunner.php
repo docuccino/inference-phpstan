@@ -201,13 +201,13 @@ final class FixtureRunner
     /**
      * Trace a controller action with the real InlineRulesVisitor: the engine's bounded descent has to
      * reach a `Validator::make($data, [...])` inside a Queries class one hop away and recover its rule
-     * array. Same shape as {@see traceRules()}.
+     * array. Same shape as {@see traceRules()}, a rule of the `$explained` class carrying its arguments.
      *
      * @return array<string, mixed>
      */
-    public static function traceInlineRules(string $relPath, string $class, string $method): array
+    public static function traceInlineRules(string $relPath, string $class, string $method, string $explained = ''): array
     {
-        return self::invoke('trace-inline-rules', self::path($relPath), $class, $method);
+        return self::invoke('trace-inline-rules', self::path($relPath), $class, $method, $explained);
     }
 
     /**
