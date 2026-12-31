@@ -12,6 +12,7 @@ use Docuccino\Core\Inference\DType\LiteralT;
 use Docuccino\Core\Inference\DType\NullT;
 use Docuccino\Core\Inference\DType\PayloadStatusT;
 use Docuccino\Core\Inference\DType\UnionT;
+use Docuccino\Core\Inference\DType\UnknownT;
 use Docuccino\Inference\PhpStan\Extensions\VendorConcern;
 use Docuccino\Inference\PhpStan\Throwing\ConstantSource;
 use PhpParser\Node;
@@ -123,13 +124,13 @@ final class ReturnedWrap
 
     /**
      * `$type` with the members `->additional([...])` puts beside its own, as an argument ahead of the wrap:
-     * laravel-data's own concern holding their shape. The last call to name a member has it.
+     * laravel-data's own concern holding their shape, in the order they are sent.
      *
      * @param  callable(Type): DType  $translate
      */
     private static function beside(ClassT $type, Node\Expr $expr, Scope $scope, callable $translate): ClassT
     {
-        $members = [];
+        $given = [];
         for ($call = $expr; $call instanceof Node\Expr\MethodCall; $call = $call->var) {
             $method = self::method($call, $scope);
             // Read off the object's own class, as the status is.
@@ -138,19 +139,72 @@ final class ReturnedWrap
                 break;
             }
 
-            $argument = $method->getName() === 'additional' ? $call->getArgs()[0] ?? null : null;
-            $shape = $argument === null || $argument->unpack ? null : $translate($scope->getType($argument->value));
-            foreach ($shape instanceof ArrayShapeT ? $shape->fields : [] as $field) {
-                $later = $members[$field->key] ?? null;
-                if ($later === null) {
-                    $members[$field->key] = $field;
-                } elseif ($later->optional) {
-                    $members[$field->key] = new ArrayShapeField($field->key, UnionT::of([$later->type, $field->type]), $field->optional);
-                }
+            if ($method->getName() === 'additional') {
+                $argument = $call->getArgs()[0] ?? null;
+                $given[] = $argument === null || $argument->unpack ? null : self::shapes($translate($scope->getType($argument->value)));
             }
         }
 
-        return $members === [] ? $type : new ClassT($type->fqcn, [...$type->typeArgs, new ClassT(self::APPENDABLE, [new ArrayShapeT(array_values(array_reverse($members, true)))])]);
+        $members = [];
+        foreach (array_reverse($given) as $shapes) {
+            $members = self::merged($members, $shapes);
+        }
+
+        return $members === [] ? $type : new ClassT($type->fqcn, [...$type->typeArgs, new ClassT(self::APPENDABLE, [new ArrayShapeT(array_values($members))])]);
+    }
+
+    /**
+     * Each shape the argument may have, or null where one isn't known. A member with a number for a key is left
+     * out: merging renumbers it.
+     *
+     * @return ?non-empty-list<ArrayShapeT>
+     */
+    private static function shapes(DType $argument): ?array
+    {
+        $shapes = [];
+        foreach ($argument instanceof UnionT ? $argument->members : [$argument] as $shape) {
+            if (! $shape instanceof ArrayShapeT) {
+                return null;
+            }
+            $shapes[] = $shape->withFields(array_values(array_filter($shape->fields, static fn (ArrayShapeField $field): bool => is_string($field->key))));
+        }
+
+        return $shapes === [] ? null : $shapes;
+    }
+
+    /**
+     * The members after one more `additional()`, which merges as `array_merge()` does: a member given again keeps
+     * its place and takes the new value, on the paths that give it.
+     *
+     * @param  array<array-key, ArrayShapeField>  $members
+     * @param  ?non-empty-list<ArrayShapeT>  $shapes
+     * @return array<array-key, ArrayShapeField>
+     */
+    private static function merged(array $members, ?array $shapes): array
+    {
+        if ($shapes === null) {
+            return array_map(static fn (ArrayShapeField $field): ArrayShapeField => new ArrayShapeField($field->key, new UnknownT('may be given again'), $field->optional), $members);
+        }
+
+        $given = array_map(static fn (ArrayShapeT $shape): array => array_column($shape->fields, null, 'key'), $shapes);
+        foreach (array_keys(array_replace($members, ...$given)) as $key) {
+            $before = $members[$key] ?? null;
+            $types = [];
+            $optional = false;
+            foreach ($given as $fields) {
+                $field = $fields[$key] ?? null;
+                if ($field !== null) {
+                    $types[] = $field->type;
+                }
+                if ($field === null || $field->optional) {
+                    $types = $before === null ? $types : [...$types, $before->type];
+                    $optional = $optional || $before === null || $before->optional;
+                }
+            }
+            $members[$key] = new ArrayShapeField($key, UnionT::of($types), $optional);
+        }
+
+        return $members;
     }
 
     private static function method(Node\Expr\MethodCall $call, Scope $scope): ?MethodReflection

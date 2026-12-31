@@ -9,6 +9,7 @@ use Docuccino\Core\Inference\DType\LiteralT;
 use Docuccino\Core\Inference\DType\NullT;
 use Docuccino\Core\Inference\DType\ScalarT;
 use Docuccino\Core\Inference\DType\UnionT;
+use Docuccino\Core\Inference\DType\UnknownT;
 use Docuccino\Inference\PhpStan\Analysis\ReturnedWrap;
 use Docuccino\Inference\PhpStan\Tests\Support\Fixtures\OwnWrapProbeData;
 use Docuccino\Inference\PhpStan\Tests\Support\Fixtures\VendorConcernProbeData;
@@ -79,7 +80,9 @@ it('reads the members additional() puts beside the object\'s own', function (str
         }
     }
 
-    expect($added)->toEqual(array_column($members, null, 'key'));
+    expect($added)->toEqual(array_column($members, null, 'key'))
+        // In the order they are sent.
+        ->and(array_keys($added))->toBe(array_column($members, 'key'));
 })->with([
     'members' => ['$data->additional(["a" => 1, "b" => $any])', [new ArrayShapeField('a', new LiteralT(1)), new ArrayShapeField('b', ScalarT::string())]],
     'beside a wrap' => ['$data->additional(["a" => 1])->wrap("probe")', [new ArrayShapeField('a', new LiteralT(1))]],
@@ -88,6 +91,19 @@ it('reads the members additional() puts beside the object\'s own', function (str
         '$data->additional(["a" => 1])->additional($perhaps)',
         [new ArrayShapeField('a', UnionT::of([ScalarT::string(), new LiteralT(1)]))],
     ],
+    // laravel-data merges what each call gives, where a JsonResource keeps the last call's alone.
+    'two calls' => ['$data->additional(["b" => 1, "a" => 2])->additional(["c" => 3, "b" => 4])', [new ArrayShapeField('b', new LiteralT(4)), new ArrayShapeField('a', new LiteralT(2)), new ArrayShapeField('c', new LiteralT(3))]],
+    'given again on one path' => ['$data->additional(["a" => 1])->additional($flag ? ["a" => 2] : [])', [new ArrayShapeField('a', UnionT::of([new LiteralT(1), new LiteralT(2)]))]],
+    'given again on every path' => ['$data->additional(["a" => 1])->additional($flag ? ["a" => 2] : ["a" => 3])', [new ArrayShapeField('a', UnionT::of([new LiteralT(2), new LiteralT(3)]))]],
+    'given on one path only' => ['$data->additional($flag ? ["a" => 2] : [])', [new ArrayShapeField('a', new LiteralT(2), true)]],
+    'one of two members' => ['$data->additional($flag ? ["a" => 1] : ["b" => 2])', [new ArrayShapeField('a', new LiteralT(1), true), new ArrayShapeField('b', new LiteralT(2), true)]],
+    'given on one path, then on every' => ['$data->additional($flag ? ["a" => 2] : [])->additional(["a" => 3])', [new ArrayShapeField('a', new LiteralT(3))]],
+    'maybe given again by a call nobody can read' => ['$data->additional(["a" => 1])->additional($list)', [new ArrayShapeField('a', new UnknownT('may be given again'))]],
+    'maybe given again by one path nobody can read' => ['$data->additional(["a" => 1])->additional($flag ? $list : [])', [new ArrayShapeField('a', new UnknownT('may be given again'))]],
+    'given after a call nobody can read' => ['$data->additional($list)->additional(["a" => 1])', [new ArrayShapeField('a', new LiteralT(1))]],
+    // Merging renumbers these, and keeps both of two with one number.
+    'a member with a number' => ['$data->additional([5 => "x", "a" => 1])', [new ArrayShapeField('a', new LiteralT(1))]],
+    'members with numbers alone' => ['$data->additional(["x"])->additional([1])', []],
     'members of any name' => ['$data->additional($list)', []],
     'members spread in' => ['$data->additional(...$list)', []],
     'an additional() of its own' => ['$own->additional(["a" => 1])', []],

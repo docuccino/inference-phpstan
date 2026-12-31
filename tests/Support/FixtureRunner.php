@@ -248,14 +248,14 @@ final class FixtureRunner
     }
 
     /**
-     * Trace a controller with the CreatedResourceVisitor: returns whether the action returns a resource
-     * wrapped directly around a `Model::create(...)` — i.e. a 201.
+     * The statuses an action's 200 becomes once CreatedResourceResponsesExtension has asked whether the model
+     * it answers with was just stored, and the files that rests on.
      *
      * @return array<string, mixed>
      */
-    public static function traceCreatedResource(string $controllerRelPath, string $class, string $method): array
+    public static function traceCreatedResource(string $controllerRelPath, string $class, string $method, string $verb = 'POST'): array
     {
-        return self::invoke('trace-created-resource', self::path($controllerRelPath), $class, $method);
+        return self::invoke('trace-created-resource', self::path($controllerRelPath), $class, $method, $verb);
     }
 
     /**

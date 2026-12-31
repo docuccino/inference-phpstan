@@ -31,7 +31,7 @@ declare(strict_types=1);
  *   php engine-runner.php trace-inline-rules        <controllerFile> <class> <method>
  *   php engine-runner.php trace-json-api-paginate   <controllerFile> <class> <method>
  *   php engine-runner.php trace-pagination-terminal <controllerFile> <class> <method>
- *   php engine-runner.php trace-created-resource    <controllerFile> <class> <method>
+ *   php engine-runner.php trace-created-resource    <controllerFile> <class> <method> [verb]
  *   php engine-runner.php trace-wrapped-collection  <controllerFile> <class> <method> <collectionFqcn>
  *   php engine-runner.php trace-resource-models     <controllerFile> <class> <method> <resourceFqcn>
  *   php engine-runner.php trace-data-sources        <controllerFile> <class> <method> <dataFqcn>
@@ -74,7 +74,7 @@ use Docuccino\Laravel\Engine\AnalysisScopes;
 use Docuccino\Laravel\Extensions\FileResponseCall;
 use Docuccino\Laravel\Extensions\FileResponseVisitor;
 use Docuccino\Laravel\Extensions\RequestHeadersExtension;
-use Docuccino\Laravel\Integrations\ApiResources\CreatedResourceVisitor;
+use Docuccino\Laravel\Integrations\ApiResources\CreatedResourceResponsesExtension;
 use Docuccino\Laravel\Integrations\ApiResources\WrappedCollectionVisitor;
 use Docuccino\Laravel\Integrations\FormRequest\InlineRulesVisitor;
 use Docuccino\Laravel\Integrations\FormRequest\RulesMethodVisitor;
@@ -692,13 +692,24 @@ $result = match ($mode) {
 
         return ['headers' => $headers, 'files' => array_map('basename', $context->dependencyFiles())];
     })(),
-    'trace-created-resource' => (static function () use ($engine, $ref): array {
-        // CreatedResourceVisitor recognises a resource wrapping a real Model::create() — the 201 status
-        // recovery.
-        $visitor = new CreatedResourceVisitor;
-        $engine->trace($ref, $visitor);
+    'trace-created-resource' => (static function () use ($engine, $ref, $argv): array {
+        // The whole producer over the real engine: a 200 as inference leaves it, and the statuses it becomes.
+        $context = new RouteContext(
+            route: new RouteDescriptor([$argv[5] ?? 'POST'], '/api/shipments/{shipment}'),
+            actionRef: $ref,
+            attributes: new AttributeSet,
+            engine: $engine,
+            document: new DocumentConfig('default', []),
+            pathParameters: ['shipment'],
+        );
+        $operation = new OperationDraft;
+        $operation->answer('200', static fn (): null => null);
+        (new CreatedResourceResponsesExtension)->handle($operation, $context);
 
-        return ['created' => $visitor->created];
+        return [
+            'statuses' => array_values(array_filter([200, 201], static fn (int $status): bool => $operation->hasResponse((string) $status))),
+            'files' => array_map('basename', $context->dependencyFiles()),
+        ];
     })(),
     'trace-resource-models' => (static function () use ($engine, $ref, $argv): array {
         // ResourceModelVisitor types what each construction of a resource is handed — which model a
