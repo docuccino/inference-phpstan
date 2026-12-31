@@ -86,6 +86,16 @@ final class FixtureRunner
     }
 
     /**
+     * What one method returns, and the files inside a phar the engine has open once it has said so.
+     *
+     * @return array<string, mixed>
+     */
+    public static function openPhars(string $relPath, string $class, string $method): array
+    {
+        return self::invoke('open-phars', self::path($relPath), $class, $method);
+    }
+
+    /**
      * As {@see analyzeMany()}, but with descent pinned back to `app/` — an install that wrote
      * `engine.project_paths` itself and so descends less far than the roots it declares. The only
      * population left that a narrowed-scope notice can come from.

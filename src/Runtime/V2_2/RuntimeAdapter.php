@@ -18,6 +18,7 @@ use Docuccino\Inference\PhpStan\Runtime\BootFailedException;
 use Docuccino\Inference\PhpStan\Runtime\FacadeAliases;
 use Docuccino\Inference\PhpStan\Runtime\PhpDocParserCopy;
 use Docuccino\Inference\PhpStan\Runtime\RealTimeFacades;
+use Docuccino\Inference\PhpStan\Runtime\RegexGrammar;
 use Docuccino\Inference\PhpStan\Runtime\RuntimeAdapter as RuntimeAdapterContract;
 use Docuccino\Inference\PhpStan\Runtime\RuntimeConfig;
 use Docuccino\Inference\PhpStan\Support\ParsedFiles;
@@ -155,6 +156,8 @@ final class RuntimeAdapter implements RuntimeAdapterContract
         }
         $this->parser = $parser;
         $this->pathRoutingParser = $pathRoutingParser;
+
+        RegexGrammar::load($container);
     }
 
     public function prime(array $files): void

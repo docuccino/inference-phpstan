@@ -88,6 +88,12 @@ final class RealScope
         return $answers === [] ? throw new RuntimeException('the snippet returns nothing: '.$code) : $answers;
     }
 
+    /** The container itself, for what is handed one. */
+    public static function container(): Container
+    {
+        return self::$container ??= self::boot();
+    }
+
     private static function boot(): Container
     {
         $directory = sys_get_temp_dir().'/docuccino-real-scope-'.getmypid();

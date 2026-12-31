@@ -19,6 +19,7 @@ declare(strict_types=1);
  *   php engine-runner.php analyze-repeat           <controllerFile> <class> <method> <otherMethod>
  *   php engine-runner.php analyze-many              <controllerFile> <class> <method,method,…>
  *   php engine-runner.php analyze-many-narrow       <controllerFile> <class> <method,method,…>
+ *   php engine-runner.php open-phars                <file>           <class>           <method>
  *   php engine-runner.php analyze-forked            <ignored>        <class[,class…]> <ignored>
  *   php engine-runner.php analyze-callable          <file> <class> <method> <line> <narrowParam|$this->property> <narrowType> [every|exceptions|exactly]
  *   php engine-runner.php refine-pair               <fileBudget> <traceDepth> <file1> <class1> <method1> <file2> <class2> <method2>
@@ -69,6 +70,7 @@ use Docuccino\Inference\PhpStan\Runtime\RuntimeAdapterFactory;
 use Docuccino\Inference\PhpStan\Runtime\RuntimeConfig;
 use Docuccino\Inference\PhpStan\Tests\Support\ClosureReturnProbe;
 use Docuccino\Inference\PhpStan\Tests\Support\CountingRuntimeAdapter;
+use Docuccino\Inference\PhpStan\Tests\Support\PharReads;
 use Docuccino\Inference\PhpStan\Tests\Support\QueryBuilderProbe;
 use Docuccino\Laravel\Engine\AnalysisScopes;
 use Docuccino\Laravel\Extensions\FileResponseCall;
@@ -372,6 +374,12 @@ $result = match ($mode) {
         }
 
         return $answered;
+    })(),
+    // What the engine leaves open inside a phar, which a fork would share with it, once it has answered.
+    'open-phars' => (static function () use ($engine, $file, $class, $method): array {
+        $analysis = $engine->analyzeCallable(new CallableRef($file, $class, $method));
+
+        return ['returns' => $analysis->toArray()['returns'], 'open' => PharReads::open()];
     })(),
     'analyze-repeat' => (static function () use ($engine, $ref, $file, $class, $argv): array {
         $other = new ActionRef($file, $class === '' ? null : $class, (string) ($argv[5] ?? ''));

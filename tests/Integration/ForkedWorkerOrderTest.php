@@ -54,3 +54,11 @@ it('answers every action the same in a forked worker, whatever that worker asked
             ->and($answered['alone'][$action])->toBe($answer, $action.' answered differently asked without the other controllers');
     }
 })->group('fixture');
+
+it('holds no file of its phar open for a fork to share, whatever pattern it has read', function (): void {
+    $asked = FixtureRunner::openPhars('app/Models/RoutedParcel.php', 'App\\Models\\RoutedParcel', 'getPostcodeAttribute');
+
+    // The second group of the pattern is in the answer, so PHPStan did read it.
+    expect(json_encode($asked['returns']))->toContain('"key":2')
+        ->and($asked['open'])->toBe([]);
+})->group('fixture');
