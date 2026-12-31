@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Inference\PhpStan\Translation;
 
+use Docuccino\Core\Extensions\Schema\DeclarationFiles;
 use Docuccino\Core\Extensions\Schema\EnumReflection;
 use Docuccino\Core\Inference\DType\ArrayKey;
 use Docuccino\Core\Inference\DType\ArrayShapeField;
@@ -239,7 +240,8 @@ final class TypeTranslator
      */
     private function translateObject(string $className, array $typeArgs, TranslationBudget $budget): DType
     {
-        if (enum_exists($className)) {
+        // Asking loads the class, which throws where its package is not installed: that is no enum.
+        if (DeclarationFiles::reflect($className)?->isEnum() === true) {
             return new EnumT($className, EnumReflection::names($className));
         }
 

@@ -21,6 +21,7 @@ use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Core\Inference\DType\UnknownT;
 use Docuccino\Core\Inference\DType\VoidT;
 use Docuccino\Inference\PhpStan\Tests\Support\Fixtures\Colour;
+use Docuccino\Inference\PhpStan\Tests\Support\Fixtures\UninstalledProbe;
 use Docuccino\Inference\PhpStan\Translation\TranslationBudget;
 use Docuccino\Inference\PhpStan\Translation\TypeTranslator;
 use PHPStan\Type\Accessory\AccessoryArrayListType;
@@ -127,6 +128,10 @@ it('maps an enum object to EnumT with its cases', function (): void {
     /** @var EnumT $type */
     expect($type->fqcn)->toBe(Colour::class)
         ->and($type->cases)->toBe(['Red', 'Green', 'Blue']);
+});
+
+it('names a class that cannot be loaded, its package not being installed', function (): void {
+    expect(translate(new ObjectType(UninstalledProbe::class)))->toEqual(new ClassT(UninstalledProbe::class));
 });
 
 it('maps a constant array to an array shape with optional keys', function (): void {

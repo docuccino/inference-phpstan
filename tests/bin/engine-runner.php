@@ -472,12 +472,12 @@ $result = match ($mode) {
         $report = $engine->trace($ref, $visitor);
         $dependencyFiles = $report->dependencyFiles;
 
-        // What the extension does for an action that is handed its builder: one more root per injected
-        // QueryBuilder subclass (its constructor holds the allow-lists), same visitor, action first, and
-        // every walk's files kept — those are what the extension records for the fragment cache.
-        foreach (QbBuilderRoots::forAction($ref) as $root) {
+        // What the extension does for a query class configured in its constructor: one more root each, same
+        // visitor, action first, and every walk's files kept — those are what the extension records for the
+        // fragment cache.
+        QbBuilderRoots::trace($ref, $visitor, static function (ActionRef $root) use ($engine, $visitor, &$dependencyFiles): void {
             $dependencyFiles = [...$dependencyFiles, ...$engine->trace($root, $visitor)->dependencyFiles];
-        }
+        });
 
         $facts = $visitor->facts;
 
