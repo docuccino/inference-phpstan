@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Docuccino\Inference\PhpStan\Runtime\FileWalks;
+use Docuccino\Inference\PhpStan\Tests\Support\RealScope;
 use Docuccino\Inference\PhpStan\Tests\Support\ScriptedRuntimeAdapter;
 use PhpParser\Node;
 use PHPStan\Analyser\MutatingScope;
@@ -83,6 +84,83 @@ it('replays a recorded walk verbatim, on one live pass', function (): void {
         ->and($first[0][1])->toBe($adapter->stableScope($scopeA))
         ->and($first[1][1])->toBe($first[0][1])
         ->and($first[2][1])->toBe($adapter->stableScope($scopeB));
+});
+
+it('walks one method of a file exactly as the whole walk does, live and from the recording', function (): void {
+    $code = <<<'PHP'
+        namespace App;
+        function show() { return 1; }
+        final class First {
+            public function show() { $inner = function () { return 2; }; return 3; }
+            public function other() { return 4; }
+        }
+        final class Second {
+            public function show() { return 5; }
+        }
+        return 6;
+        PHP;
+    $visits = RealScope::returned($code, static fn (Node\Expr $expr, Scope $scope): array => [$expr, $scope]);
+    $pass = static function (callable $callback) use (&$visits): void {
+        foreach ($visits as [$node, $scope]) {
+            $callback($node, $scope);
+        }
+    };
+    $adapter = new ScriptedRuntimeAdapter(['/a.php' => $pass]);
+    $walks = new FileWalks($adapter);
+
+    // What a method is asked for and what the whole walk says of it: the same nodes, scopes and order.
+    $compared = static function (?string $class, string $method) use ($walks, $adapter): array {
+        $asked = $expected = [];
+        $walks->walkMethod('/a.php', $class, $method, static function (Node $node, Scope $scope) use (&$asked): void {
+            $asked[] = [$node->value, spl_object_id($node), spl_object_id($scope)];
+        });
+        foreach (collectWalk(new FileWalks($adapter), '/a.php') as [$node, $scope]) {
+            if ($scope->getClassReflection()?->getName() === $class && $scope->getFunction()?->getName() === $method) {
+                $expected[] = [$node->value, spl_object_id($node), spl_object_id($scope)];
+            }
+        }
+        expect($asked)->toBe($expected);
+
+        return array_column($asked, 0);
+    };
+
+    // The first ask is live and records, the second groups the recording, and the rest read that.
+    foreach (range(1, 3) as $_) {
+        expect($compared('App\First', 'show'))->toEqualCanonicalizing([2, 3]);
+    }
+    expect($compared('App\First', 'other'))->toBe([4])
+        ->and($compared('App\Second', 'show'))->toBe([5])
+        ->and($compared(null, 'App\show'))->toBe([1])
+        ->and($compared('App\First', 'missing'))->toBe([])
+        // No class is not one named nothing, and no function neither.
+        ->and($compared('', 'App\show'))->toBe([])
+        ->and($compared(null, ''))->toBe([]);
+
+    // A set that grew makes the recording stale, and what was grouped from it: the file says more now.
+    $visits = [...$visits, ...$visits];
+    $adapter->analysedFiles = 1;
+    foreach (range(1, 3) as $_) {
+        expect($compared('App\First', 'other'))->toBe([4, 4]);
+    }
+});
+
+it('reads a recording through once, however many traces ask it for a method', function (): void {
+    $asked = 0;
+    $scope = $this->createStub(Scope::class);
+    $scope->method('getFunction')->willReturnCallback(static function () use (&$asked): null {
+        $asked++;
+
+        return null;
+    });
+    $adapter = new ScriptedRuntimeAdapter(['/a.php' => [[probeNode('a'), $scope], [probeNode('b'), $scope]]]);
+    $walks = new FileWalks($adapter);
+    collectWalk($walks, '/a.php');
+
+    foreach (range(1, 5) as $_) {
+        $walks->walkMethod('/a.php', 'App\First', 'show', static fn () => null);
+    }
+
+    expect($asked)->toBe(2);
 });
 
 it('records each file separately', function (): void {

@@ -100,15 +100,7 @@ final class Tracer
         $descend = [];
 
         try {
-            $this->walks->walk($callee->file, function (Node $node, Scope $scope) use ($callee, $depth, &$descend): void {
-                // Confine the walk to the target method. Matching class + function name also excludes
-                // closures for free (their function name won't match) — no method stack needed.
-                if ($scope->getClassReflection()?->getName() !== $callee->class
-                    || $scope->getFunction()?->getName() !== $callee->method
-                ) {
-                    return;
-                }
-
+            $this->walks->walkMethod($callee->file, $callee->class, $callee->method, function (Node $node, Scope $scope) use ($depth, &$descend): void {
                 $typeScope = new TypeScopeImpl(
                     $scope,
                     $this->translator,

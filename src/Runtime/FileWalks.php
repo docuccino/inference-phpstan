@@ -55,7 +55,7 @@ final class FileWalks
     /**
      * Recorded walks by normalised file, each stamped with the analysed-file-set size it was made at.
      *
-     * @var array<string, array{nodes: RecordedWalk, analysed: int}>
+     * @var array<string, array{nodes: RecordedWalk, analysed: int, methods?: array<string, RecordedWalk>}>
      */
     private array $recordings = [];
 
@@ -171,6 +171,52 @@ final class FileWalks
         } finally {
             $this->walking = false;
         }
+    }
+
+    /**
+     * {@see walk()}, of one method's nodes alone, in its order. A recording is grouped by method at the first such
+     * ask, so a file many traces ask about is not read through for each.
+     *
+     * @param  callable(Node, Scope): void  $callback
+     */
+    public function walkMethod(string $file, ?string $class, string $method, callable $callback): void
+    {
+        $key = $this->adapter->normalize($file);
+        $wanted = self::key($class, $method);
+
+        if (($this->recordings[$key]['analysed'] ?? null) !== $this->adapter->analysedFileCount()) {
+            $this->walk($file, static function (Node $node, Scope $scope) use ($wanted, $callback): void {
+                if (self::methodOf($scope) === $wanted) {
+                    $callback($node, $scope);
+                }
+            });
+
+            return;
+        }
+
+        if (! isset($this->recordings[$key]['methods'])) {
+            $methods = [];
+            foreach ($this->recordings[$key]['nodes'] as $visit) {
+                $methods[self::methodOf($visit[1])][] = $visit;
+            }
+            $this->recordings[$key]['methods'] = $methods;
+        }
+
+        foreach ($this->recordings[$key]['methods'][$wanted] ?? [] as [$node, $scope]) {
+            $callback($node, $scope);
+        }
+    }
+
+    /** The method or function a scope is in. A closure's scope names the one it is written in. */
+    private static function methodOf(Scope $scope): string
+    {
+        return self::key($scope->getClassReflection()?->getName(), $scope->getFunction()?->getName());
+    }
+
+    /** No class and no method are `-`, which neither can be named. */
+    private static function key(?string $class, ?string $method): string
+    {
+        return ($class ?? '-').'::'.($method ?? '-');
     }
 
     /**
