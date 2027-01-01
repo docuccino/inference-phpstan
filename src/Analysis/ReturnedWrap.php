@@ -38,9 +38,20 @@ final class ReturnedWrap
     private const WRAPPABLE = 'Spatie\\LaravelData\\Concerns\\WrappableData';
 
     /** The concerns whose methods hand the same object back with its wrap as it was, so a call may follow it. */
-    private const PASSED_THROUGH = ['Spatie\\LaravelData\\Support\\Partials\\ForwardsToPartialsDefinition', self::APPENDABLE];
+    private const PASSED_THROUGH = [self::PARTIALS, self::APPENDABLE];
 
     private const APPENDABLE = 'Spatie\\LaravelData\\Concerns\\AppendableData';
+
+    private const PARTIALS = 'Spatie\\LaravelData\\Support\\Partials\\ForwardsToPartialsDefinition';
+
+    /**
+     * What stands on the type for a call to one of {@see LEAVES_OUT}: laravel-data's own holder of them. It has the
+     * names given to `only` and to `except` as the members of a shape, or no argument where one can't be told.
+     */
+    private const PARTIALS_WRITTEN = 'Spatie\\LaravelData\\Support\\Partials\\PartialsCollection';
+
+    /** The methods that leave members out which the class always sends otherwise. */
+    private const LEAVES_OUT = ['only', 'onlyPermanently', 'onlyWhen', 'except', 'exceptPermanently', 'exceptWhen'];
 
     /** The one method of {@see self::RESPONSABLE} that does, from laravel-data 4.24. */
     private const STATUS = 'withResponseStatus';
@@ -57,7 +68,7 @@ final class ReturnedWrap
      */
     public static function sentAs(ClassT $type, Node\Expr $expr, Scope $scope, callable $read, callable $translate): ClassT
     {
-        $wrapped = self::onto(self::beside($type, $expr, $scope, $translate), $expr, $scope, $read);
+        $wrapped = self::onto(self::beside($type, $expr, $scope, $read, $translate), $expr, $scope, $read);
         for ($call = $expr; $call instanceof Node\Expr\MethodCall; $call = $call->var) {
             $method = self::method($call, $scope);
             if ($method === null) {
@@ -124,19 +135,32 @@ final class ReturnedWrap
 
     /**
      * `$type` with the members `->additional([...])` puts beside its own, as an argument ahead of the wrap:
-     * laravel-data's own concern holding their shape, in the order they are sent.
+     * laravel-data's own concern holding their shape, in the order they are sent. An `only()` or an `except()`
+     * among the calls is noted ahead of both.
      *
+     * @param  callable(string): void  $read
      * @param  callable(Type): DType  $translate
      */
-    private static function beside(ClassT $type, Node\Expr $expr, Scope $scope, callable $translate): ClassT
+    private static function beside(ClassT $type, Node\Expr $expr, Scope $scope, callable $read, callable $translate): ClassT
     {
         $given = [];
+        $names = [];
+        $areKnown = true;
         for ($call = $expr; $call instanceof Node\Expr\MethodCall; $call = $call->var) {
             $method = self::method($call, $scope);
             // Read off the object's own class, as the status is.
             $class = $method === null ? null : $scope->getType($call)->getObjectClassReflections()[0] ?? null;
             if ($method === null || $class === null || ! self::passes($class->getNativeReflection(), $method->getName(), [self::WRAPPABLE, self::RESPONSABLE, ...self::PASSED_THROUGH])) {
+                // A method of the object's own may have left out others.
+                $areKnown = $areKnown && array_intersect($scope->getType($call->var)->getObjectClassNames(), $scope->getType($expr)->getObjectClassNames()) === [];
                 break;
+            }
+
+            if (in_array($method->getName(), self::LEAVES_OUT, true)) {
+                $of = str_starts_with($method->getName(), 'only') ? 'only' : 'except';
+                $said = self::membersNamed($call, $method->getName(), $scope, $read);
+                $areKnown = $areKnown && $said !== null;
+                $names[$of] = [...$names[$of] ?? [], ...$said ?? []];
             }
 
             if ($method->getName() === 'additional') {
@@ -150,7 +174,48 @@ final class ReturnedWrap
             $members = self::merged($members, $shapes);
         }
 
-        return $members === [] ? $type : new ClassT($type->fqcn, [...$type->typeArgs, new ClassT(self::APPENDABLE, [new ArrayShapeT(array_values($members))])]);
+        $written = [];
+        if ($names !== []) {
+            ksort($names);
+            $fields = [];
+            foreach (array_filter($names) as $of => $literals) {
+                $fields[] = new ArrayShapeField($of, UnionT::of($literals));
+            }
+            $written[] = new ClassT(self::PARTIALS_WRITTEN, $areKnown ? [new ArrayShapeT($fields)] : []);
+        }
+        if ($members !== []) {
+            $written[] = new ClassT(self::APPENDABLE, [new ArrayShapeT(array_values($members))]);
+        }
+
+        return $written === [] ? $type : new ClassT($type->fqcn, [...$type->typeArgs, ...$written]);
+    }
+
+    /**
+     * The names one of {@see LEAVES_OUT} is given, or null where one can't be told. An `except()` of one of several
+     * may leave out any of them. An `only()` of one of several, or on a condition, can't be said to keep them all.
+     *
+     * @param  callable(string): void  $read
+     * @return ?list<LiteralT>
+     */
+    private static function membersNamed(Node\Expr\MethodCall $call, string $method, Scope $scope, callable $read): ?array
+    {
+        if ($method === 'onlyWhen') {
+            return null;
+        }
+
+        $names = [];
+        foreach ($method === 'exceptWhen' ? array_slice($call->getArgs(), 0, 1) : $call->getArgs() as $argument) {
+            $strings = $argument->unpack || $argument->name !== null ? [] : $scope->getType($argument->value)->getConstantStrings();
+            if ($strings === [] || (count($strings) > 1 && str_starts_with($method, 'only'))) {
+                return null;
+            }
+            array_map($read, ConstantSource::files($argument->value, $scope->getClassReflection()?->getName()));
+            foreach ($strings as $string) {
+                $names[] = new LiteralT($string->getValue());
+            }
+        }
+
+        return $names;
     }
 
     /**

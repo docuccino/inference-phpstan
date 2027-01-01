@@ -18,6 +18,7 @@ use Docuccino\Inference\PhpStan\Translation\TypeTranslator;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use Spatie\LaravelData\Concerns\AppendableData;
+use Spatie\LaravelData\Support\Partials\PartialsCollection;
 use Spatie\LaravelData\Support\Wrapping\Wrap;
 
 /*
@@ -70,6 +71,48 @@ it('names the file a key written as a constant is declared in', function (): voi
 
     expect($adds)->toEqual([new ClassT(Wrap::class, [new LiteralT(OwnWrapProbeData::KEY)])])
         ->and($read)->toContain('OwnWrapProbeData.php');
+});
+
+it('notes that a call leaves members out', function (string $returned, bool $leaves): void {
+    $partials = array_filter(returnedWrap($returned)[0], static fn (DType $adds): bool => $adds instanceof ClassT && $adds->fqcn === PartialsCollection::class);
+
+    expect(count($partials))->toBe($leaves ? 1 : 0);
+})->with([
+    'only()' => ['$data->only("id")', true],
+    'except(), of names nobody can read' => ['$data->except(...$list)', true],
+    'both, before a wrap and more members' => ['$data->only("id")->except("name")->additional(["a" => 1])->wrap("probe")', true],
+    'on a condition' => ['$data->onlyWhen("id", $flag)', true],
+    'for good' => ['$data->exceptPermanently("id")', true],
+    // What include() and exclude() choose of is lazy, and not required anywhere.
+    'exclude()' => ['$data->exclude("id")', false],
+    'none' => ['$data->wrap("probe")', false],
+]);
+
+it('reads the names of the members a call leaves out or keeps', function (string $returned, ?array $names): void {
+    $partials = array_values(array_filter(returnedWrap($returned)[0], static fn (DType $adds): bool => $adds instanceof ClassT && $adds->fqcn === PartialsCollection::class));
+    $said = $partials[0]->typeArgs === [] ? null : array_map(
+        static fn (DType $type): array => array_map(static fn (LiteralT $name): string|int|float|bool => $name->value, $type instanceof UnionT ? $type->members : [$type]),
+        array_column($partials[0]->typeArgs[0]->fields, 'type', 'key'),
+    );
+
+    expect($said)->toBe($names);
+})->with([
+    'one' => ['$data->except("id")', ['except' => ['id']]],
+    'several, over chained calls' => ['$data->except("b")->wrap("probe")->exceptPermanently("a", "c.d")->only("*")', ['except' => ['a', 'b', 'c.d'], 'only' => ['*']]],
+    'on a condition' => ['$data->exceptWhen("id", $flag)', ['except' => ['id']]],
+    'a constant' => ['$data->except(OwnWrapProbeData::KEY)', ['except' => [OwnWrapProbeData::KEY]]],
+    'either of two' => ['$data->except($flag ? "a" : "b")', ['except' => ['a', 'b']]],
+    // It keeps one of them, and nothing says which.
+    'only() either of two' => ['$data->only($flag ? "a" : "b")', null],
+    'only() on a condition' => ['$data->only("id")->onlyWhen("name", $flag)', null],
+    'a name nobody can read' => ['$data->except("id", $any)', null],
+    'names spread in' => ['$data->except(...$list)', null],
+    'a name given by name' => ['$data->exceptWhen(condition: $flag, except: "id")', null],
+    'after a method of its own' => ['$own->touched()->except("id")', null],
+]);
+
+it('names the file a member written as a constant is declared in', function (): void {
+    expect(returnedWrap('$data->except(OwnWrapProbeData::KEY)')[1])->toContain('OwnWrapProbeData.php');
 });
 
 it('reads the members additional() puts beside the object\'s own', function (string $returned, array $members): void {
